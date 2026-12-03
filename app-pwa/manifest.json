@@ -1,0 +1,20 @@
+{
+  "name": "Gemelo Digital",
+  "short_name": "Gemelo",
+  "description": "Asistente personal inteligente con voz, alertas y running adaptativo.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "lang": "es",
+  "background_color": "#f3f3f3",
+  "theme_color": "#0078d4",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%230078d4'/%3E%3Cstop offset='100%25' stop-color='%23005a9e'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Cpath d='M256 116a52 52 0 0 0-52 52v88a52 52 0 0 0 104 0v-88a52 52 0 0 0-52-52Zm-92 128a16 16 0 0 0-32 0c0 62.6 46.2 114.4 106 123.3V404h-36a16 16 0 0 0 0 32h108a16 16 0 0 0 0-32h-36v-36.7c59.8-8.9 106-60.7 106-123.3a16 16 0 0 0-32 0c0 50.8-41.2 92-92 92s-92-41.2-92-92Z' fill='%23ffffff'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

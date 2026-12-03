@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Gemelo Digital</title>
+  <meta name="theme-color" content="#0078d4" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Gemelo Digital" />
+  <link rel="manifest" href="./manifest.json" />
+  <link
+    rel="apple-touch-icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230078d4'/%3E%3Cpath d='M256 116a52 52 0 0 0-52 52v88a52 52 0 0 0 104 0v-88a52 52 0 0 0-52-52Zm-92 128a16 16 0 0 0-32 0c0 62.6 46.2 114.4 106 123.3V404h-36a16 16 0 0 0 0 32h108a16 16 0 0 0 0-32h-36v-36.7c59.8-8.9 106-60.7 106-123.3a16 16 0 0 0-32 0c0 50.8-41.2 92-92 92s-92-41.2-92-92Z' fill='%23ffffff'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- PANTALLA DE LOGIN ÚNICO -->
+  <section id="login-view" class="login-view">
+    <div class="login-card">
+      <div class="login-logo">G</div>
+      <h1>Gemelo Digital</h1>
+      <p>Inicia sesión con tu cuenta privada de Supabase para acceder a tu asistente por voz, alertas y plan de running.</p>
+      <div id="config-warning" class="config-banner hidden">
+        Configura <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> en el bloque <code>CONFIG</code> de <code>app.js</code>.
+      </div>
+      <form id="login-form">
+        <div class="field">
+          <label for="login-email">Correo electrónico</label>
+          <input id="login-email" type="email" required autocomplete="email" placeholder="tu@correo.com" />
+        </div>
+        <div class="field">
+          <label for="login-password">Contraseña</label>
+          <input id="login-password" type="password" required autocomplete="current-password" placeholder="••••••••" />
+        </div>
+        <button id="login-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
+      </form>
+      <p id="login-error" class="item-meta" style="color: var(--danger); margin-top: 12px;"></p>
+    </div>
+  </section>
+
+  <!-- SHELL PRINCIPAL DE LA PWA -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-title">
+        <strong>Gemelo Digital</strong>
+        <span id="user-email-label">Conectado</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="push-btn" class="btn btn-secondary btn-sm" type="button">🔔 Activar Push</button>
+        <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Salir</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- PESTAÑA 1: VOZ / INICIO -->
+      <section id="tab-voice" class="tab-panel">
+        <div class="card voice-hero">
+          <button id="mic-btn" class="mic-btn" type="button" aria-label="Dictar por voz">🎙️</button>
+          <div>
+            <strong style="display:block; font-size:17px;">Habla con tu Gemelo Digital</strong>
+            <span id="voice-status" class="voice-status">Pulsa el micrófono para dictar o escribe abajo</span>
+          </div>
+          <div class="examples-row">
+            <button type="button" class="example-chip" data-example="Recuérdame el martes a las 10 llevar el coche a revisión, vigila si el café baja de 4€, apunta comprar pañales y hoy me noté cargado de piernas en el entreno">
+              Ejemplo completo multi-acción
+            </button>
+            <button type="button" class="example-chip" data-example="Avísame si BTC baja de 80000">
+              Alerta Crypto
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <form id="voice-form">
+            <div class="field">
+              <label for="voice-text">Instrucción en lenguaje natural</label>
+              <textarea
+                id="voice-text"
+                placeholder="Ej. Apunta comprar leche, recuérdame el viernes a las 17:00 dentista y avisa si SOL sube de 220..."
+                required
+              ></textarea>
+            </div>
+            <div class="item-actions">
+              <button id="clear-voice-btn" class="btn btn-secondary" type="button">Limpiar</button>
+              <button id="send-voice-btn" class="btn btn-primary" type="submit">Procesar con IA</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="ai-result-card" class="card hidden">
+          <div class="card-header">
+            <h3>Resultado de la IA</h3>
+            <span class="badge badge-success">Guardado</span>
+          </div>
+          <p id="ai-summary-text" class="item-meta" style="margin:0 0 8px;"></p>
+          <div id="ai-actions-list"></div>
+        </div>
+      </section>
+
+      <!-- PESTAÑA 2: RADAR DE PRECIOS -->
+      <section id="tab-prices" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Añadir producto al radar</h2>
+          </div>
+          <form id="price-form">
+            <div class="field">
+              <label for="price-name">Producto</label>
+              <input id="price-name" type="text" required placeholder="Ej. Zapatillas Pegasus 41" />
+            </div>
+            <div class="field">
+              <label for="price-url">URL del producto</label>
+              <input id="price-url" type="url" required placeholder="https://www.amazon.es/..." />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="price-target">Precio objetivo (€)</label>
+                <input id="price-target" type="number" step="0.01" min="0.01" required placeholder="99.90" />
+              </div>
+              <div class="field">
+                <label for="price-store">Tienda (opcional)</label>
+                <input id="price-store" type="text" placeholder="Amazon" />
+              </div>
+            </div>
+            <button class="btn btn-primary btn-block" type="submit">Vigilar precio</button>
+          </form>
+        </div>
+
+        <div class="section-heading">
+          <h2>Productos vigilados</h2>
+          <button id="refresh-prices-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+        </div>
+        <div id="prices-list" class="list-stack"></div>
+      </section>
+
+      <!-- PESTAÑA 3: ALERTAS CRYPTO -->
+      <section id="tab-crypto" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Nueva alerta Crypto</h2>
+          </div>
+          <form id="crypto-form">
+            <div class="field-row">
+              <div class="field">
+                <label for="crypto-symbol">Símbolo (Ticker)</label>
+                <input id="crypto-symbol" type="text" required placeholder="BTC, ETH, SOL" />
+              </div>
+              <div class="field">
+                <label for="crypto-condition">Condición</label>
+                <select id="crypto-condition">
+                  <option value="below">Baja de (≤)</option>
+                  <option value="above">Sube de (≥)</option>
+                  <option value="signal">Señal % 24h</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="crypto-threshold">Umbral (USD o % si es señal)</label>
+              <input id="crypto-threshold" type="number" step="any" placeholder="Ej. 85000 (o 5 para %)" />
+            </div>
+            <button class="btn btn-primary btn-block" type="submit">Crear alerta</button>
+          </form>
+        </div>
+
+        <div class="section-heading">
+          <h2>Alertas configuradas</h2>
+          <button id="refresh-crypto-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+        </div>
+        <div id="crypto-list" class="list-stack"></div>
+      </section>
+
+      <!-- PESTAÑA 4: RUNNING ADAPTATIVO -->
+      <section id="tab-running" class="tab-panel hidden">
+        <div class="section-heading">
+          <h2>Próximos entrenamientos (Plan IA)</h2>
+          <button id="refresh-running-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+        </div>
+        <div id="training-plan-list" class="list-stack"></div>
+
+        <div class="section-heading">
+          <h2>Historial reciente (Strava)</h2>
+        </div>
+        <div id="running-activities-list" class="list-stack"></div>
+      </section>
+
+      <!-- PESTAÑA 5: AGENDA Y NOTAS -->
+      <section id="tab-agenda" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Nuevo evento en agenda</h2>
+          </div>
+          <form id="agenda-form">
+            <div class="field">
+              <label for="agenda-title">Título</label>
+              <input id="agenda-title" type="text" required placeholder="Ej. Revisión coche" />
+            </div>
+            <div class="field">
+              <label for="agenda-date">Fecha y hora</label>
+              <input id="agenda-date" type="datetime-local" required />
+            </div>
+            <div class="field">
+              <label for="agenda-notes">Notas (opcional)</label>
+              <input id="agenda-notes" type="text" placeholder="Taller oficial, llevar documentación" />
+            </div>
+            <button class="btn btn-primary btn-block" type="submit">Guardar evento</button>
+          </form>
+        </div>
+
+        <div class="section-heading">
+          <h2>Próximos eventos</h2>
+          <button id="refresh-agenda-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+        </div>
+        <div id="agenda-list" class="list-stack"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Nueva nota / recordatorio rápido</h2>
+          </div>
+          <form id="note-form">
+            <div class="field">
+              <label for="note-content">Contenido</label>
+              <input id="note-content" type="text" required placeholder="Ej. Comprar pañales" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="note-category">Categoría</label>
+                <select id="note-category">
+                  <option value="general">General</option>
+                  <option value="compras">Compras</option>
+                  <option value="familia">Familia</option>
+                  <option value="trabajo">Trabajo</option>
+                  <option value="salud">Salud</option>
+                  <option value="ideas">Ideas</option>
+                  <option value="running">Running</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="note-remind">Recordar (opcional)</label>
+                <input id="note-remind" type="datetime-local" />
+              </div>
+            </div>
+            <button class="btn btn-primary btn-block" type="submit">Añadir a bandeja</button>
+          </form>
+        </div>
+
+        <div class="section-heading">
+          <h2>Cosas a tener en cuenta</h2>
+        </div>
+        <div id="notes-list" class="list-stack"></div>
+      </section>
+    </main>
+
+    <nav class="tabbar" aria-label="Navegación principal">
+      <button type="button" class="tab-btn is-active" data-tab="voice">
+        <span class="tab-icon">🎙️</span>
+        <span>Voz</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="prices">
+        <span class="tab-icon">🏷️</span>
+        <span>Precios</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="crypto">
+        <span class="tab-icon">₿</span>
+        <span>Crypto</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="running">
+        <span class="tab-icon">🏃</span>
+        <span>Running</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="agenda">
+        <span class="tab-icon">📅</span>
+        <span>Agenda</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

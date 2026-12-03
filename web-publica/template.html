@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Comparativa y Ofertas Verificadas | Radar Financiero</title>
+  <meta name="description" content="Selección actualizada diariamente de tarjetas cashback, cuentas remuneradas, bonos bancarios y plataformas verificadas." />
+  <style>
+    :root {
+      --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+      --bg-canvas: #f3f3f3;
+      --bg-surface: #ffffff;
+      --bg-surface-alt: #f9f9f9;
+      --bg-acrylic: rgba(255, 255, 255, 0.82);
+      --border-subtle: rgba(0, 0, 0, 0.08);
+      --border-strong: rgba(0, 0, 0, 0.16);
+      --text-primary: #1a1a1a;
+      --text-secondary: #5c5c5c;
+      --text-muted: #767676;
+      --accent: #0078d4;
+      --accent-hover: #106ebe;
+      --accent-soft: rgba(0, 120, 212, 0.1);
+      --success: #107c10;
+      --success-soft: rgba(16, 124, 16, 0.12);
+      --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.04);
+      --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.09), 0 2px 6px rgba(0, 0, 0, 0.05);
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --radius-pill: 999px;
+    }
+
+    html[data-theme="dark"] {
+      --bg-canvas: #141414;
+      --bg-surface: #1f1f1f;
+      --bg-surface-alt: #272727;
+      --bg-acrylic: rgba(31, 31, 31, 0.84);
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text-primary: #f5f5f5;
+      --text-secondary: #c2c2c2;
+      --text-muted: #9a9a9a;
+      --accent: #4cc2ff;
+      --accent-hover: #67cbff;
+      --accent-soft: rgba(76, 194, 255, 0.14);
+      --success: #6ccb5f;
+      --success-soft: rgba(108, 203, 95, 0.14);
+      --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.35);
+      --shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.5);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      background: var(--bg-acrylic);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, var(--accent), #005a9e);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 600;
+      margin: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+
+    .theme-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-radius: var(--radius-md);
+      padding: 7px 12px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .theme-btn:hover {
+      background: var(--bg-surface-alt);
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 56px;
+    }
+
+    .hero {
+      margin-bottom: 24px;
+    }
+
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: clamp(24px, 3vw, 32px);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .hero p {
+      margin: 0;
+      color: var(--text-secondary);
+      max-width: 72ch;
+      font-size: 15px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin: 22px 0 24px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .kpi-value {
+      font-size: 22px;
+      font-weight: 600;
+      margin-top: 4px;
+      color: var(--text-primary);
+    }
+
+    .kpi-value--accent {
+      color: var(--accent);
+    }
+
+    .controls {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      box-shadow: var(--shadow-card);
+      margin-bottom: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .controls-top {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .search-wrap {
+      position: relative;
+      flex: 1 1 280px;
+    }
+
+    .search-input,
+    .sort-select {
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface-alt);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .search-input:focus,
+    .sort-select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    .sort-wrap {
+      flex: 0 0 220px;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface-alt);
+      color: var(--text-secondary);
+      border-radius: var(--radius-pill);
+      padding: 6px 13px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .chip:hover {
+      border-color: var(--accent);
+      color: var(--text-primary);
+    }
+
+    .chip.is-active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    html[data-theme="dark"] .chip.is-active {
+      color: #0b1620;
+    }
+
+    .results-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 16px;
+    }
+
+    .offer-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    }
+
+    .offer-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-hover);
+      border-color: var(--border-strong);
+    }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .cat-badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .value-pill {
+      padding: 4px 10px;
+      border-radius: var(--radius-md);
+      background: var(--success-soft);
+      color: var(--success);
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .card-title {
+      margin: 10px 0 6px;
+      font-size: 18px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+
+    .card-summary {
+      margin: 0;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .card-conditions {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-alt);
+      border: 1px solid var(--border-subtle);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .card-conditions strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .card-date {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .cta-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      background: var(--accent);
+      color: #ffffff;
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 600;
+      transition: background 0.15s ease;
+    }
+
+    html[data-theme="dark"] .cta-btn {
+      color: #0b1620;
+    }
+
+    .cta-btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .empty-state {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 44px 20px;
+      background: var(--bg-surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
+      color: var(--text-secondary);
+    }
+
+    .footer {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 12.5px;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    @media (max-width: 640px) {
+      .sort-wrap {
+        flex: 1 1 100%;
+      }
+      .topbar-inner {
+        padding: 12px 16px;
+      }
+      .container {
+        padding: 20px 16px 44px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <p class="brand-title">Radar de Ofertas y Comparativas</p>
+          <p class="brand-sub">Web estática compilada automáticamente · Sin cookies de rastreo</p>
+        </div>
+      </div>
+      <button id="theme-toggle" class="theme-btn" type="button" aria-label="Cambiar tema">
+        <span id="theme-icon">◐</span>
+        <span id="theme-label">Tema</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Comparativa actualizada de productos y bonos</h1>
+      <p>
+        Catálogo estático generado diariamente a partir de ofertas verificadas: cuentas remuneradas, tarjetas con cashback, bonos de bienvenida y plataformas seleccionadas.
+      </p>
+    </section>
+
+    <section class="kpi-grid" aria-label="Resumen del catálogo">
+      <div class="kpi-card">
+        <div class="kpi-label">Ofertas activas</div>
+        <div class="kpi-value">{{TOTAL_COUNT}}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Valor neto acumulado</div>
+        <div class="kpi-value kpi-value--accent">{{TOTAL_NET_VALUE}}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Categorías</div>
+        <div class="kpi-value">{{CATEGORIES_COUNT}}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Última compilación</div>
+        <div class="kpi-value" style="font-size: 15px; line-height: 1.4;">{{GENERATED_AT}}</div>
+      </div>
+    </section>
+
+    <section class="controls" aria-label="Filtros de búsqueda">
+      <div class="controls-top">
+        <div class="search-wrap">
+          <input
+            id="search-input"
+            class="search-input"
+            type="search"
+            placeholder="Buscar por nombre, ventaja o condición (ej. cashback, TAE, BTC...)"
+            autocomplete="off"
+          />
+        </div>
+        <div class="sort-wrap">
+          <select id="sort-select" class="sort-select" aria-label="Ordenar ofertas">
+            <option value="net_value_desc">Mayor beneficio neto (€)</option>
+            <option value="updated_desc">Más recientes</option>
+            <option value="name_asc">Orden alfabético (A-Z)</option>
+            <option value="net_value_asc">Menor beneficio neto (€)</option>
+          </select>
+        </div>
+      </div>
+      <div id="category-chips" class="chips" role="tablist" aria-label="Categorías"></div>
+    </section>
+
+    <div class="results-meta">
+      <span id="results-count">Cargando ofertas...</span>
+      <span>Los enlaces pueden incluir afiliación sin coste adicional.</span>
+    </div>
+
+    <section id="cards-grid" class="cards-grid" aria-live="polite"></section>
+  </main>
+
+  <footer class="footer">
+    <span>Generado automáticamente con Python · Estética Fluent UI</span>
+    <span>Actualización programada diaria (06:00 UTC)</span>
+  </footer>
+
+  <script id="catalog-data" type="application/json">{{CATALOG_JSON}}</script>
+  <script>
+    (function () {
+      const STORAGE_THEME_KEY = "fluent_catalog_theme";
+      const dataEl = document.getElementById("catalog-data");
+      let catalog = [];
+      try {
+        catalog = JSON.parse(dataEl.textContent || "[]");
+      } catch (err) {
+        console.error("Error leyendo catálogo embebido:", err);
+        catalog = [];
+      }
+
+      const state = {
+        query: "",
+        category: "Todas",
+        sort: "net_value_desc"
+      };
+
+      const searchInput = document.getElementById("search-input");
+      const sortSelect = document.getElementById("sort-select");
+      const chipsWrap = document.getElementById("category-chips");
+      const cardsGrid = document.getElementById("cards-grid");
+      const resultsCount = document.getElementById("results-count");
+      const themeToggle = document.getElementById("theme-toggle");
+      const themeLabel = document.getElementById("theme-label");
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        themeLabel.textContent = theme === "dark" ? "Modo claro" : "Modo oscuro";
+      }
+
+      const savedTheme = localStorage.getItem(STORAGE_THEME_KEY);
+      const preferredDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      applyTheme(savedTheme || (preferredDark ? "dark" : "light"));
+
+      themeToggle.addEventListener("click", function () {
+        const current = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+        const next = current === "dark" ? "light" : "dark";
+        localStorage.setItem(STORAGE_THEME_KEY, next);
+        applyTheme(next);
+      });
+
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function sanitizeUrl(rawUrl) {
+        try {
+          const parsed = new URL(String(rawUrl || ""));
+          if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+            return parsed.href;
+          }
+        } catch {
+          return "#";
+        }
+        return "#";
+      }
+
+      function formatEuro(val) {
+        if (val === null || val === undefined || Number.isNaN(Number(val))) {
+          return "Variable";
+        }
+        return new Intl.NumberFormat("es-ES", {
+          style: "currency",
+          currency: "EUR",
+          maximumFractionDigits: 2
+        }).format(Number(val));
+      }
+
+      function formatDate(iso) {
+        if (!iso) return "Sin fecha";
+        const parsed = new Date(iso);
+        if (Number.isNaN(parsed.getTime())) return "Sin fecha";
+        return new Intl.DateTimeFormat("es-ES", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric"
+        }).format(parsed);
+      }
+
+      function renderChips() {
+        const counts = new Map();
+        catalog.forEach(function (item) {
+          const cat = item.category || "General";
+          counts.set(cat, (counts.get(cat) || 0) + 1);
+        });
+
+        const categories = ["Todas"].concat(Array.from(counts.keys()).sort());
+        chipsWrap.innerHTML = categories.map(function (cat) {
+          const count = cat === "Todas" ? catalog.length : (counts.get(cat) || 0);
+          const activeClass = state.category === cat ? " is-active" : "";
+          return (
+            '<button type="button" class="chip' + activeClass + '" data-category="' + escapeHtml(cat) + '">' +
+            escapeHtml(cat) + " (" + count + ")" +
+            "</button>"
+          );
+        }).join("");
+      }
+
+      function getFilteredItems() {
+        const q = state.query.trim().toLowerCase();
+        const filtered = catalog.filter(function (item) {
+          const matchesCat = state.category === "Todas" || (item.category || "General") === state.category;
+          if (!matchesCat) return false;
+          if (!q) return true;
+          const haystack = [
+            item.name,
+            item.category,
+            item.benefit_summary,
+            item.conditions
+          ].join(" ").toLowerCase();
+          return haystack.includes(q);
+        });
+
+        filtered.sort(function (a, b) {
+          if (state.sort === "net_value_desc") {
+            return (Number(b.net_value ?? -1)) - (Number(a.net_value ?? -1));
+          }
+          if (state.sort === "net_value_asc") {
+            return (Number(a.net_value ?? Number.MAX_SAFE_INTEGER)) - (Number(b.net_value ?? Number.MAX_SAFE_INTEGER));
+          }
+          if (state.sort === "updated_desc") {
+            return Date.parse(b.updated_at || 0) - Date.parse(a.updated_at || 0);
+          }
+          return String(a.name || "").localeCompare(String(b.name || ""), "es");
+        });
+
+        return filtered;
+      }
+
+      function renderCards() {
+        const items = getFilteredItems();
+        resultsCount.textContent =
+          items.length === 1
+            ? "Mostrando 1 oferta"
+            : "Mostrando " + items.length + " ofertas";
+
+        if (items.length === 0) {
+          cardsGrid.innerHTML =
+            '<div class="empty-state">' +
+            "<strong>No hay ofertas que coincidan con tu filtro.</strong>" +
+            "<p>Prueba a limpiar el buscador o seleccionar otra categoría.</p>" +
+            "</div>";
+          return;
+        }
+
+        cardsGrid.innerHTML = items.map(function (item) {
+          const safeUrl = escapeHtml(sanitizeUrl(item.affiliate_url));
+          const conditionsHtml = item.conditions
+            ? '<div class="card-conditions"><strong>Condiciones:</strong> ' + escapeHtml(item.conditions) + "</div>"
+            : "";
+          return (
+            '<article class="offer-card">' +
+              "<div>" +
+                '<div class="card-head">' +
+                  '<span class="cat-badge">' + escapeHtml(item.category || "General") + "</span>" +
+                  '<span class="value-pill">' + escapeHtml(formatEuro(item.net_value)) + "</span>" +
+                "</div>" +
+                '<h2 class="card-title">' + escapeHtml(item.name) + "</h2>" +
+                '<p class="card-summary">' + escapeHtml(item.benefit_summary) + "</p>" +
+                conditionsHtml +
+              "</div>" +
+              '<div class="card-footer">' +
+                '<span class="card-date">Act. ' + escapeHtml(formatDate(item.updated_at)) + "</span>" +
+                '<a class="cta-btn" href="' + safeUrl + '" target="_blank" rel="noopener noreferrer sponsored">Ver oferta ↗</a>' +
+              "</div>" +
+            "</article>"
+          );
+        }).join("");
+      }
+
+      chipsWrap.addEventListener("click", function (ev) {
+        const btn = ev.target.closest("button[data-category]");
+        if (!btn) return;
+        state.category = btn.getAttribute("data-category") || "Todas";
+        renderChips();
+        renderCards();
+      });
+
+      searchInput.addEventListener("input", function (ev) {
+        state.query = ev.target.value || "";
+        renderCards();
+      });
+
+      sortSelect.addEventListener("change", function (ev) {
+        state.sort = ev.target.value || "net_value_desc";
+        renderCards();
+      });
+
+      renderChips();
+      renderCards();
+    })();
+  </script>
+</body>
+</html>

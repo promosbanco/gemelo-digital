@@ -1,0 +1,26 @@
+# Entorno y secretos
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+ENV/
+.pytest_cache/
+
+# Builds generados
+web-publica/dist/
+
+# Supabase local
+.supabase/
+
+# Node / Editor / SO
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

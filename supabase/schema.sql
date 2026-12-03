@@ -1,0 +1,310 @@
+-- =============================================================================
+-- ESQUEMA MAESTRO SUPABASE - SISTEMA PERSONAL INTEGRAL (GEMELO DIGITAL)
+-- =============================================================================
+
+create extension if not exists pgcrypto;
+
+-- Función genérica para mantener updated_at actualizado en tablas editables
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 1. published_catalog: Catálogo público de ofertas/comparativas (Web Estática)
+-- -----------------------------------------------------------------------------
+create table if not exists public.published_catalog (
+  id uuid primary key default gen_random_uuid(),
+  category text not null,
+  name text not null,
+  benefit_summary text not null,
+  net_value numeric,
+  affiliate_url text not null,
+  conditions text,
+  is_active boolean default true,
+  updated_at timestamptz default now()
+);
+
+create index if not exists idx_published_catalog_active_category
+  on public.published_catalog (is_active, category);
+
+create index if not exists idx_published_catalog_net_value
+  on public.published_catalog (net_value desc nulls last);
+
+drop trigger if exists trg_published_catalog_updated_at on public.published_catalog;
+create trigger trg_published_catalog_updated_at
+  before update on public.published_catalog
+  for each row execute function public.set_updated_at();
+
+-- -----------------------------------------------------------------------------
+-- 2. price_radar: Vigilancia de precios objetivo
+-- -----------------------------------------------------------------------------
+create table if not exists public.price_radar (
+  id uuid primary key default gen_random_uuid(),
+  product_name text not null,
+  url text not null,
+  target_price numeric not null,
+  last_price numeric,
+  store text,
+  active boolean default true,
+  last_checked_at timestamptz
+);
+
+create index if not exists idx_price_radar_active
+  on public.price_radar (active, last_checked_at);
+
+-- -----------------------------------------------------------------------------
+-- 3. crypto_alerts: Alertas de criptomonedas
+-- -----------------------------------------------------------------------------
+create table if not exists public.crypto_alerts (
+  id uuid primary key default gen_random_uuid(),
+  symbol text not null,
+  condition text not null check (condition in ('above', 'below', 'signal')),
+  threshold numeric,
+  active boolean default true,
+  last_triggered_at timestamptz
+);
+
+create index if not exists idx_crypto_alerts_active_symbol
+  on public.crypto_alerts (active, symbol);
+
+-- -----------------------------------------------------------------------------
+-- 4. agenda_events: Agenda y calendario personal
+-- -----------------------------------------------------------------------------
+create table if not exists public.agenda_events (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  event_date timestamptz not null,
+  notes text,
+  synced_google_cal boolean default false,
+  created_at timestamptz default now()
+);
+
+create index if not exists idx_agenda_events_date
+  on public.agenda_events (event_date asc);
+
+-- -----------------------------------------------------------------------------
+-- 5. inbox_notes: Bandeja rápida de recordatorios, ideas y notas
+-- -----------------------------------------------------------------------------
+create table if not exists public.inbox_notes (
+  id uuid primary key default gen_random_uuid(),
+  content text not null,
+  category text default 'general',
+  remind_at timestamptz,
+  done boolean default false,
+  created_at timestamptz default now()
+);
+
+create index if not exists idx_inbox_notes_done_created
+  on public.inbox_notes (done, created_at desc);
+
+-- -----------------------------------------------------------------------------
+-- 6. push_subscriptions: Suscripciones Web Push VAPID (iOS PWA)
+-- -----------------------------------------------------------------------------
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  endpoint text unique not null,
+  p256dh text not null,
+  auth text not null,
+  created_at timestamptz default now()
+);
+
+-- -----------------------------------------------------------------------------
+-- 7. running_activities: Carreras sincronizadas desde Strava
+-- -----------------------------------------------------------------------------
+create table if not exists public.running_activities (
+  id uuid primary key default gen_random_uuid(),
+  strava_id bigint unique not null,
+  name text not null,
+  activity_date timestamptz not null,
+  distance_km numeric not null,
+  moving_time_sec integer not null,
+  avg_pace_sec_km numeric,
+  avg_hr numeric,
+  max_hr numeric,
+  elevation_gain numeric,
+  rpe_notes text,
+  created_at timestamptz default now()
+);
+
+create index if not exists idx_running_activities_date
+  on public.running_activities (activity_date desc);
+
+-- -----------------------------------------------------------------------------
+-- 8. training_plan: Plan de entrenamiento adaptativo con IA
+-- -----------------------------------------------------------------------------
+create table if not exists public.training_plan (
+  id uuid primary key default gen_random_uuid(),
+  planned_date date not null,
+  session_type text not null,
+  description text not null,
+  target_distance_km numeric,
+  target_pace text,
+  status text default 'planned' check (status in ('planned', 'completed', 'skipped', 'adapted')),
+  ai_adaptation_reason text,
+  updated_at timestamptz default now()
+);
+
+create index if not exists idx_training_plan_date_status
+  on public.training_plan (planned_date asc, status);
+
+drop trigger if exists trg_training_plan_updated_at on public.training_plan;
+create trigger trg_training_plan_updated_at
+  before update on public.training_plan
+  for each row execute function public.set_updated_at();
+
+-- =============================================================================
+-- ROW LEVEL SECURITY (RLS)
+-- =============================================================================
+
+alter table public.published_catalog enable row level security;
+alter table public.price_radar enable row level security;
+alter table public.crypto_alerts enable row level security;
+alter table public.agenda_events enable row level security;
+alter table public.inbox_notes enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.running_activities enable row level security;
+alter table public.training_plan enable row level security;
+
+-- published_catalog: lectura pública de activas; escritura solo autenticado
+drop policy if exists "published_catalog_public_select" on public.published_catalog;
+create policy "published_catalog_public_select"
+  on public.published_catalog
+  for select
+  to anon, authenticated
+  using (is_active = true);
+
+drop policy if exists "published_catalog_auth_insert" on public.published_catalog;
+create policy "published_catalog_auth_insert"
+  on public.published_catalog
+  for insert
+  to authenticated
+  with check (true);
+
+drop policy if exists "published_catalog_auth_update" on public.published_catalog;
+create policy "published_catalog_auth_update"
+  on public.published_catalog
+  for update
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "published_catalog_auth_delete" on public.published_catalog;
+create policy "published_catalog_auth_delete"
+  on public.published_catalog
+  for delete
+  to authenticated
+  using (true);
+
+-- Resto de tablas privadas: acceso completo únicamente para usuario autenticado
+drop policy if exists "price_radar_auth_all" on public.price_radar;
+create policy "price_radar_auth_all"
+  on public.price_radar
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "crypto_alerts_auth_all" on public.crypto_alerts;
+create policy "crypto_alerts_auth_all"
+  on public.crypto_alerts
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "agenda_events_auth_all" on public.agenda_events;
+create policy "agenda_events_auth_all"
+  on public.agenda_events
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "inbox_notes_auth_all" on public.inbox_notes;
+create policy "inbox_notes_auth_all"
+  on public.inbox_notes
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "push_subscriptions_auth_all" on public.push_subscriptions;
+create policy "push_subscriptions_auth_all"
+  on public.push_subscriptions
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "running_activities_auth_all" on public.running_activities;
+create policy "running_activities_auth_all"
+  on public.running_activities
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "training_plan_auth_all" on public.training_plan;
+create policy "training_plan_auth_all"
+  on public.training_plan
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+-- =============================================================================
+-- SEED DATA (Descomenta para cargar datos iniciales de ejemplo)
+-- =============================================================================
+-- insert into public.published_catalog
+--   (category, name, benefit_summary, net_value, affiliate_url, conditions, is_active)
+-- values
+--   (
+--     'Cuentas Remuneradas',
+--     'Cuenta Remunerada Trade Republic 3,25% TAE',
+--     'Intereses abonados mensualmente sin comisiones de mantenimiento y tarjeta virtual gratuita.',
+--     325,
+--     'https://ejemplo.com/afiliado/trade-republic',
+--     'Remuneración hasta 50.000 €. Sin nómina obligatoria. IBAN español/europeo.',
+--     true
+--   ),
+--   (
+--     'Tarjetas Cashback',
+--     'Tarjeta Cashback 1% Saveback',
+--     '1% de devolución automática en compras del día a día reinvertido en plan de ahorro.',
+--     180,
+--     'https://ejemplo.com/afiliado/saveback',
+--     'Requiere plan de ahorro mensual mínimo de 50 €. Máximo 15 €/mes de cashback.',
+--     true
+--   ),
+--   (
+--     'Crypto',
+--     'Kraken Pro — Bono de bienvenida BTC',
+--     'Comisiones maker desde 0,16% y bono de 20 € en Bitcoin tras primer depósito.',
+--     20,
+--     'https://ejemplo.com/afiliado/kraken',
+--     'Válido para nuevos usuarios verificados con primer volumen superior a 100 €.',
+--     true
+--   ),
+--   (
+--     'Bancos',
+--     'Cuenta Online Sin Comisiones + Bono Nómina',
+--     '250 € netos de incentivo por domiciliar nómina y dos recibos durante 12 meses.',
+--     250,
+--     'https://ejemplo.com/afiliado/cuenta-nomina',
+--     'Solo nuevos clientes. Permanencia de 12 meses con ingresos mínimos de 800 €/mes.',
+--     true
+--   );
+--
+-- insert into public.training_plan
+--   (planned_date, session_type, description, target_distance_km, target_pace, status)
+-- values
+--   (current_date + 1, 'Rodaje Suave (Z2)', 'Carrera aeróbica cómoda controlando pulsaciones por debajo de 145 ppm.', 8.0, '5:25/km', 'planned'),
+--   (current_date + 3, 'Series 5x1000m', '2 km calentamiento + 5x1000m con 90s trote suave + 1,5 km enfriamiento.', 9.5, '4:20/km', 'planned'),
+--   (current_date + 5, 'Progresivo Aeróbico', 'Empezar suave los primeros 6 km y cerrar los últimos 3 km a ritmo medio.', 9.0, '4:55/km', 'planned'),
+--   (current_date + 7, 'Tirada Larga', 'Sesión de resistencia continua en terreno mixto con hidratación a mitad.', 14.0, '5:15/km', 'planned');
