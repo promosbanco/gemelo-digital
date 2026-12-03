@@ -258,6 +258,14 @@ create policy "training_plan_auth_all"
   using (true)
   with check (true);
 
+-- Permisos explícitos de esquema y tablas para roles PostgREST (anon, authenticated, service_role)
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.published_catalog to anon;
+grant all privileges on all tables in schema public to authenticated, service_role;
+grant all privileges on all sequences in schema public to authenticated, service_role;
+alter default privileges in schema public grant all on tables to authenticated, service_role;
+alter default privileges in schema public grant all on sequences to authenticated, service_role;
+
 -- =============================================================================
 -- SEED DATA (Descomenta para cargar datos iniciales de ejemplo)
 -- =============================================================================
