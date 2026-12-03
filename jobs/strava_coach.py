@@ -145,7 +145,7 @@ def ask_gemini_to_adapt_plan(
     gemini_api_key = get_env_required("GEMINI_API_KEY")
     endpoint = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={gemini_api_key}"
+        f"gemini-3.5-flash-lite:generateContent?key={gemini_api_key}"
     )
 
     system_prompt = (

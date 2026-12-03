@@ -3,8 +3,8 @@
 // Sustituye estos valores por los de tu proyecto Supabase y tu clave pública VAPID.
 // ============================================================================
 const CONFIG = {
-  SUPABASE_URL: "https://tu-proyecto.supabase.co",
-  SUPABASE_ANON_KEY: "tu_supabase_anon_key",
+  SUPABASE_URL: "https://gzjyfandcewujfepuvfe.supabase.co",
+  SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imd6anlmYW5kY2V3dWpmZXB1dmZlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTM4MDYsImV4cCI6MjExMTg4OTgwNn0.JB_KdkEAK3xWYFc---0YXs-2zrzveT_EpGnKxtkF-Zg",
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice"
 };

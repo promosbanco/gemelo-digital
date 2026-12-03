@@ -144,7 +144,7 @@ async function classifyWithGemini(
     "Devuelve exclusivamente JSON válido acorde al esquema. Si la frase contiene varias intenciones, genera un elemento en 'actions' por cada una.",
   ].join("\n");
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
 
