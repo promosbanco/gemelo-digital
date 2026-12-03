@@ -1,4 +1,4 @@
-const CACHE_NAME = "gemelo-digital-pwa-v1";
+const CACHE_NAME = "gemelo-digital-pwa-v2";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -36,31 +36,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first para navegación y HTML; cache-first para assets locales
-  if (request.mode === "navigate" || url.pathname.endsWith(".html")) {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          return response;
-        })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match("./index.html")))
-    );
-    return;
-  }
-
+  // Network-first para navegación y assets de la PWA para recibir actualizaciones rápidas
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
+    fetch(request)
+      .then((response) => {
         if (response && response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }
         return response;
-      });
-    })
+      })
+      .catch(() => caches.match(request).then((cached) => cached || caches.match("./index.html")))
   );
 });
 

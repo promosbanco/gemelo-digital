@@ -82,6 +82,7 @@ create table if not exists public.agenda_events (
   event_date timestamptz not null,
   notes text,
   synced_google_cal boolean default false,
+  google_event_id text,
   created_at timestamptz default now()
 );
 
@@ -119,7 +120,9 @@ create table if not exists public.push_subscriptions (
 -- -----------------------------------------------------------------------------
 create table if not exists public.running_activities (
   id uuid primary key default gen_random_uuid(),
-  strava_id bigint unique not null,
+  strava_id bigint unique,
+  source text default 'apple_fitness',
+  external_id text unique,
   name text not null,
   activity_date timestamptz not null,
   distance_km numeric not null,

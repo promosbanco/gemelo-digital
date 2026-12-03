@@ -2,33 +2,43 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Gemelo Digital</title>
-  <meta name="theme-color" content="#0078d4" />
+  <meta name="theme-color" content="#f5f6fa" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Gemelo Digital" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Gemelo" />
   <link rel="manifest" href="./manifest.json" />
   <link
     rel="apple-touch-icon"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230078d4'/%3E%3Cpath d='M256 116a52 52 0 0 0-52 52v88a52 52 0 0 0 104 0v-88a52 52 0 0 0-52-52Zm-92 128a16 16 0 0 0-32 0c0 62.6 46.2 114.4 106 123.3V404h-36a16 16 0 0 0 0 32h108a16 16 0 0 0 0-32h-36v-36.7c59.8-8.9 106-60.7 106-123.3a16 16 0 0 0-32 0c0 50.8-41.2 92-92 92s-92-41.2-92-92Z' fill='%23ffffff'/%3E%3C/svg%3E"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230066ff'/%3E%3Cpath d='M256 122l28 84 84 28-84 28-28 84-28-84-84-28 84-28 28-84z' fill='%23ffffff'/%3E%3C/svg%3E"
   />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- PANTALLA DE LOGIN ÚNICO -->
+  <!-- LOGIN ÚNICO -->
   <section id="login-view" class="login-view">
     <div class="login-card">
-      <div class="login-logo">G</div>
-      <h1>Gemelo Digital</h1>
-      <p>Inicia sesión con tu cuenta privada de Supabase para acceder a tu asistente por voz, alertas y plan de running.</p>
-      <div id="config-warning" class="config-banner hidden">
-        Configura <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> en el bloque <code>CONFIG</code> de <code>app.js</code>.
+      <div class="login-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 3l2.4 7.2L22 12l-7.6 1.8L12 21l-2.4-7.2L2 12l7.6-1.8L12 3z" />
+          </svg>
+        </div>
+        <div>
+          <h1>Gemelo Digital</h1>
+          <p>Tu asistente personal con Gemini</p>
+        </div>
       </div>
-      <form id="login-form">
+
+      <div id="config-warning" class="alert-banner hidden">
+        Configura <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> en <code>app.js</code>.
+      </div>
+
+      <form id="login-form" class="stack-form">
         <div class="field">
           <label for="login-email">Correo electrónico</label>
-          <input id="login-email" type="email" required autocomplete="email" placeholder="tu@correo.com" />
+          <input id="login-email" type="email" required autocomplete="email" placeholder="migueltaranilla@gmail.com" />
         </div>
         <div class="field">
           <label for="login-password">Contraseña</label>
@@ -36,244 +46,210 @@
         </div>
         <button id="login-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
       </form>
-      <p id="login-error" class="item-meta" style="color: var(--danger); margin-top: 12px;"></p>
+      <p id="login-error" class="error-text"></p>
     </div>
   </section>
 
-  <!-- SHELL PRINCIPAL DE LA PWA -->
+  <!-- SHELL FULL-SCREEN PARA IPHONE -->
   <div id="app-shell" class="app-shell hidden">
     <header class="topbar">
-      <div class="topbar-title">
-        <strong>Gemelo Digital</strong>
-        <span id="user-email-label">Conectado</span>
+      <div class="topbar-left">
+        <div class="topbar-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z" />
+          </svg>
+        </div>
+        <div>
+          <strong id="topbar-title">Gemini</strong>
+          <span id="user-email-label">Conectado</span>
+        </div>
       </div>
       <div class="topbar-actions">
-        <button id="push-btn" class="btn btn-secondary btn-sm" type="button">🔔 Activar Push</button>
-        <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Salir</button>
+        <button id="new-chat-btn" class="icon-btn" type="button" title="Nuevo chat">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="push-btn" class="pill-btn" type="button">Activar Push</button>
+        <button id="logout-btn" class="icon-btn" type="button" title="Cerrar sesión" aria-label="Cerrar sesión">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
       </div>
     </header>
 
-    <main class="main-content">
-      <!-- PESTAÑA 1: VOZ / INICIO -->
-      <section id="tab-voice" class="tab-panel">
-        <div class="card voice-hero">
-          <button id="mic-btn" class="mic-btn" type="button" aria-label="Dictar por voz">🎙️</button>
-          <div>
-            <strong style="display:block; font-size:17px;">Habla con tu Gemelo Digital</strong>
-            <span id="voice-status" class="voice-status">Pulsa el micrófono para dictar o escribe abajo</span>
-          </div>
-          <div class="examples-row">
-            <button type="button" class="example-chip" data-example="Recuérdame el martes a las 10 llevar el coche a revisión, vigila si el café baja de 4€, apunta comprar pañales y hoy me noté cargado de piernas en el entreno">
-              Ejemplo completo multi-acción
-            </button>
-            <button type="button" class="example-chip" data-example="Avísame si BTC baja de 80000">
-              Alerta Crypto
-            </button>
-          </div>
+    <main id="main-scroll" class="main-content">
+      <!-- PESTAÑA 1: GEMINI CHAT & VOZ -->
+      <section id="tab-voice" class="tab-panel chat-panel">
+        <div class="today-strip" id="today-strip">
+          <button type="button" class="summary-chip" data-jump="agenda">
+            <span class="chip-k">Próxima cita</span>
+            <span class="chip-v" id="summary-next-event">Sin eventos</span>
+          </button>
+          <button type="button" class="summary-chip" data-jump="agenda-notes">
+            <span class="chip-k">Notas</span>
+            <span class="chip-v" id="summary-notes-count">0 pendientes</span>
+          </button>
+          <button type="button" class="summary-chip" data-jump="running">
+            <span class="chip-k">Entreno</span>
+            <span class="chip-v" id="summary-next-run">Sin plan</span>
+          </button>
         </div>
 
-        <div class="card">
-          <form id="voice-form">
-            <div class="field">
-              <label for="voice-text">Instrucción en lenguaje natural</label>
-              <textarea
-                id="voice-text"
-                placeholder="Ej. Apunta comprar leche, recuérdame el viernes a las 17:00 dentista y avisa si SOL sube de 220..."
-                required
-              ></textarea>
+        <div id="chat-thread" class="chat-thread" aria-live="polite">
+          <div class="chat-welcome">
+            <h2>Hola Miguel, ¿qué hacemos hoy?</h2>
+            <p>Pregúntame cualquier cosa o dicta acciones naturales: las guardo en Google Calendar, Notas, Precios, Crypto o Running al instante.</p>
+            <div class="quick-prompts">
+              <button type="button" class="quick-chip" data-prompt="¿Qué tengo pendiente en mi agenda y notas esta semana?">¿Qué tengo esta semana?</button>
+              <button type="button" class="quick-chip" data-prompt="Recuérdame mañana a las 10:00 llevar el coche al taller">Agendar cita mañana</button>
+              <button type="button" class="quick-chip" data-prompt="¿Cómo ves mi próximo entrenamiento de running según mis últimas carreras?">Analizar mi running</button>
+              <button type="button" class="quick-chip" data-prompt="Apunta comprar café y avísame si BTC baja de 80000">Nota + alerta BTC</button>
             </div>
-            <div class="item-actions">
-              <button id="clear-voice-btn" class="btn btn-secondary" type="button">Limpiar</button>
-              <button id="send-voice-btn" class="btn btn-primary" type="submit">Procesar con IA</button>
-            </div>
-          </form>
-        </div>
-
-        <div id="ai-result-card" class="card hidden">
-          <div class="card-header">
-            <h3>Resultado de la IA</h3>
-            <span class="badge badge-success">Guardado</span>
           </div>
-          <p id="ai-summary-text" class="item-meta" style="margin:0 0 8px;"></p>
-          <div id="ai-actions-list"></div>
         </div>
       </section>
 
-      <!-- PESTAÑA 2: RADAR DE PRECIOS -->
-      <section id="tab-prices" class="tab-panel hidden">
-        <div class="card">
-          <div class="card-header">
-            <h2>Añadir producto al radar</h2>
+      <!-- PESTAÑA 2: AGENDA & NOTAS -->
+      <section id="tab-agenda" class="tab-panel hidden">
+        <div class="panel-header-row">
+          <div class="segmented" role="tablist" aria-label="Vista de Agenda o Notas">
+            <button type="button" class="seg-btn is-active" data-subtab="calendar">Google Calendar</button>
+            <button type="button" class="seg-btn" data-subtab="notes">Notas</button>
           </div>
-          <form id="price-form">
-            <div class="field">
-              <label for="price-name">Producto</label>
-              <input id="price-name" type="text" required placeholder="Ej. Zapatillas Pegasus 41" />
-            </div>
-            <div class="field">
-              <label for="price-url">URL del producto</label>
-              <input id="price-url" type="url" required placeholder="https://www.amazon.es/..." />
-            </div>
-            <div class="field-row">
-              <div class="field">
-                <label for="price-target">Precio objetivo (€)</label>
-                <input id="price-target" type="number" step="0.01" min="0.01" required placeholder="99.90" />
-              </div>
-              <div class="field">
-                <label for="price-store">Tienda (opcional)</label>
-                <input id="price-store" type="text" placeholder="Amazon" />
-              </div>
-            </div>
-            <button class="btn btn-primary btn-block" type="submit">Vigilar precio</button>
-          </form>
+          <button id="add-agenda-fab" class="btn btn-primary btn-sm" type="button">+ Evento</button>
+          <button id="add-note-fab" class="btn btn-primary btn-sm hidden" type="button">+ Nota</button>
         </div>
 
-        <div class="section-heading">
-          <h2>Productos vigilados</h2>
-          <button id="refresh-prices-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+        <div id="subpanel-calendar" class="subpanel">
+          <div id="agenda-list" class="list-stack"></div>
+        </div>
+
+        <div id="subpanel-notes" class="subpanel hidden">
+          <div class="filter-row" id="notes-filters">
+            <button type="button" class="filter-pill is-active" data-cat="all">Todas</button>
+            <button type="button" class="filter-pill" data-cat="compras">Compras</button>
+            <button type="button" class="filter-pill" data-cat="familia">Familia</button>
+            <button type="button" class="filter-pill" data-cat="trabajo">Trabajo</button>
+            <button type="button" class="filter-pill" data-cat="general">General</button>
+          </div>
+          <div id="notes-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- PESTAÑA 3: RUNNING (APPLE FITNESS + IA) -->
+      <section id="tab-running" class="tab-panel hidden">
+        <div class="panel-header-row wrap-row">
+          <div class="btn-group">
+            <button id="apple-fitness-btn" class="btn btn-secondary btn-sm" type="button">Apple Fitness</button>
+            <button id="adapt-plan-btn" class="btn btn-secondary btn-sm" type="button">Adaptar con IA</button>
+          </div>
+          <button id="add-run-fab" class="btn btn-primary btn-sm" type="button">+ Carrera</button>
+        </div>
+
+        <div class="section-label">Próximos entrenamientos</div>
+        <div id="training-plan-list" class="list-stack"></div>
+
+        <div class="section-label">Historial de sesiones</div>
+        <div id="running-activities-list" class="list-stack"></div>
+      </section>
+
+      <!-- PESTAÑA 4: RADAR DE PRECIOS -->
+      <section id="tab-prices" class="tab-panel hidden">
+        <div class="panel-header-row">
+          <span class="section-label" style="margin:0;">Productos vigilados</span>
+          <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Vigilar</button>
         </div>
         <div id="prices-list" class="list-stack"></div>
       </section>
 
-      <!-- PESTAÑA 3: ALERTAS CRYPTO -->
+      <!-- PESTAÑA 5: CRYPTO -->
       <section id="tab-crypto" class="tab-panel hidden">
-        <div class="card">
-          <div class="card-header">
-            <h2>Nueva alerta Crypto</h2>
-          </div>
-          <form id="crypto-form">
-            <div class="field-row">
-              <div class="field">
-                <label for="crypto-symbol">Símbolo (Ticker)</label>
-                <input id="crypto-symbol" type="text" required placeholder="BTC, ETH, SOL" />
-              </div>
-              <div class="field">
-                <label for="crypto-condition">Condición</label>
-                <select id="crypto-condition">
-                  <option value="below">Baja de (≤)</option>
-                  <option value="above">Sube de (≥)</option>
-                  <option value="signal">Señal % 24h</option>
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label for="crypto-threshold">Umbral (USD o % si es señal)</label>
-              <input id="crypto-threshold" type="number" step="any" placeholder="Ej. 85000 (o 5 para %)" />
-            </div>
-            <button class="btn btn-primary btn-block" type="submit">Crear alerta</button>
-          </form>
-        </div>
-
-        <div class="section-heading">
-          <h2>Alertas configuradas</h2>
-          <button id="refresh-crypto-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+        <div class="panel-header-row">
+          <span class="section-label" style="margin:0;">Alertas activas</span>
+          <button id="add-crypto-fab" class="btn btn-primary btn-sm" type="button">+ Alerta</button>
         </div>
         <div id="crypto-list" class="list-stack"></div>
       </section>
-
-      <!-- PESTAÑA 4: RUNNING ADAPTATIVO -->
-      <section id="tab-running" class="tab-panel hidden">
-        <div class="section-heading">
-          <h2>Próximos entrenamientos (Plan IA)</h2>
-          <button id="refresh-running-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
-        </div>
-        <div id="training-plan-list" class="list-stack"></div>
-
-        <div class="section-heading">
-          <h2>Historial reciente (Strava)</h2>
-        </div>
-        <div id="running-activities-list" class="list-stack"></div>
-      </section>
-
-      <!-- PESTAÑA 5: AGENDA Y NOTAS -->
-      <section id="tab-agenda" class="tab-panel hidden">
-        <div class="card">
-          <div class="card-header">
-            <h2>Nuevo evento en agenda</h2>
-          </div>
-          <form id="agenda-form">
-            <div class="field">
-              <label for="agenda-title">Título</label>
-              <input id="agenda-title" type="text" required placeholder="Ej. Revisión coche" />
-            </div>
-            <div class="field">
-              <label for="agenda-date">Fecha y hora</label>
-              <input id="agenda-date" type="datetime-local" required />
-            </div>
-            <div class="field">
-              <label for="agenda-notes">Notas (opcional)</label>
-              <input id="agenda-notes" type="text" placeholder="Taller oficial, llevar documentación" />
-            </div>
-            <button class="btn btn-primary btn-block" type="submit">Guardar evento</button>
-          </form>
-        </div>
-
-        <div class="section-heading">
-          <h2>Próximos eventos</h2>
-          <button id="refresh-agenda-btn" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
-        </div>
-        <div id="agenda-list" class="list-stack"></div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>Nueva nota / recordatorio rápido</h2>
-          </div>
-          <form id="note-form">
-            <div class="field">
-              <label for="note-content">Contenido</label>
-              <input id="note-content" type="text" required placeholder="Ej. Comprar pañales" />
-            </div>
-            <div class="field-row">
-              <div class="field">
-                <label for="note-category">Categoría</label>
-                <select id="note-category">
-                  <option value="general">General</option>
-                  <option value="compras">Compras</option>
-                  <option value="familia">Familia</option>
-                  <option value="trabajo">Trabajo</option>
-                  <option value="salud">Salud</option>
-                  <option value="ideas">Ideas</option>
-                  <option value="running">Running</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="note-remind">Recordar (opcional)</label>
-                <input id="note-remind" type="datetime-local" />
-              </div>
-            </div>
-            <button class="btn btn-primary btn-block" type="submit">Añadir a bandeja</button>
-          </form>
-        </div>
-
-        <div class="section-heading">
-          <h2>Cosas a tener en cuenta</h2>
-        </div>
-        <div id="notes-list" class="list-stack"></div>
-      </section>
     </main>
 
+    <!-- COMPOSER FIJO PARA CHAT GEMINI Y VOZ RÁPIDA -->
+    <div id="chat-composer" class="chat-composer">
+      <div id="recording-pill" class="recording-pill hidden">
+        <span class="rec-dot"></span>
+        <span id="recording-timer">Grabando 0:00</span>
+        <button id="cancel-rec-btn" class="rec-cancel" type="button">Cancelar</button>
+      </div>
+      <form id="voice-form" class="composer-row">
+        <button id="mic-btn" class="mic-circle" type="button" aria-label="Grabar mensaje de voz">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="2" width="6" height="12" rx="3" />
+            <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" stroke-linecap="round" />
+          </svg>
+        </button>
+        <textarea
+          id="voice-text"
+          rows="1"
+          placeholder="Pregunta a Gemini o dicta algo..."
+          enterkeyhint="send"
+        ></textarea>
+        <button id="send-voice-btn" class="send-circle" type="submit" aria-label="Enviar">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M5 12h14M13 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </form>
+    </div>
+
+    <!-- BARRA DE NAVEGACIÓN INFERIOR -->
     <nav class="tabbar" aria-label="Navegación principal">
       <button type="button" class="tab-btn is-active" data-tab="voice">
-        <span class="tab-icon">🎙️</span>
-        <span>Voz</span>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z" />
+        </svg>
+        <span>Gemini</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="agenda">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+          <rect x="3" y="4" width="18" height="18" rx="3" />
+          <path d="M16 2v4M8 2v4M3 10h18" stroke-linecap="round" />
+        </svg>
+        <span>Agenda</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="running">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M3 12h4l3-7 4 14 3-7h4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Running</span>
       </button>
       <button type="button" class="tab-btn" data-tab="prices">
-        <span class="tab-icon">🏷️</span>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4a1 1 0 0 1 1-1h9l7.6 7.6a2 2 0 0 1 0 2.8z" />
+          <circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" />
+        </svg>
         <span>Precios</span>
       </button>
       <button type="button" class="tab-btn" data-tab="crypto">
-        <span class="tab-icon">₿</span>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M4 17l5-5 4 4 7-8" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M16 8h4v4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
         <span>Crypto</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="running">
-        <span class="tab-icon">🏃</span>
-        <span>Running</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="agenda">
-        <span class="tab-icon">📅</span>
-        <span>Agenda</span>
-      </button>
     </nav>
+  </div>
+
+  <!-- BOTTOM SHEET / MODALES LIMPIOS -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3 id="modal-title">Nuevo</h3>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <div id="modal-body" class="sheet-body"></div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
