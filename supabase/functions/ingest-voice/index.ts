@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v2.2";
+const EDGE_VERSION = "v2.3";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -1316,22 +1316,31 @@ function parseChollometroRss(xml: string): ChollometroDeal[] {
   return items;
 }
 
-async function fetchChollometroFeeds(categories: string[]): Promise<ChollometroDeal[]> {
+async function fetchChollometroFeeds(categories: string[], includeAll = false): Promise<ChollometroDeal[]> {
   const urls = new Set<string>([
     "https://www.chollometro.com/rss/populares",
     "https://www.chollometro.com/rss/nuevos",
   ]);
-  for (const cat of categories) {
-    const slug = CHOLLOMETRO_CATEGORY_SLUGS[cat.toLowerCase().trim()];
-    if (slug) urls.add(`https://www.chollometro.com/rss/categorias/${slug}`);
+  if (includeAll) {
+    for (const slug of new Set(Object.values(CHOLLOMETRO_CATEGORY_SLUGS))) {
+      urls.add(`https://www.chollometro.com/rss/categorias/${slug}`);
+    }
+  } else {
+    for (const cat of categories) {
+      const slug = CHOLLOMETRO_CATEGORY_SLUGS[cat.toLowerCase().trim()];
+      if (slug) urls.add(`https://www.chollometro.com/rss/categorias/${slug}`);
+    }
   }
 
   const results = await Promise.all(
     Array.from(urls).map(async (url) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
       try {
         const res = await fetch(url, {
+          signal: ctrl.signal,
           headers: {
-            "User-Agent": "Mozilla/5.0 (compatible; GemeloDigital/2.1)",
+            "User-Agent": "Mozilla/5.0 (compatible; GemeloDigital/2.3)",
             Accept: "application/rss+xml, application/xml, text/xml",
           },
         });
@@ -1340,6 +1349,8 @@ async function fetchChollometroFeeds(categories: string[]): Promise<ChollometroD
         return parseChollometroRss(xml);
       } catch {
         return [];
+      } finally {
+        clearTimeout(timer);
       }
     }),
   );
@@ -1467,8 +1478,9 @@ async function scanDealsWithChollometro(params: {
   }
 
   const categoriesToFetch = watches.map((w) => w.category).filter((c) => c && c !== "todas");
-  const rawDeals = await fetchChollometroFeeds(categoriesToFetch);
-  const pooled = selectRelevantDealPool(rawDeals, params.browse_hot ? [] : watches, 95);
+  const fetchAllFeeds = !params.browse_hot || categoriesToFetch.length === 0;
+  const rawDeals = await fetchChollometroFeeds(categoriesToFetch, fetchAllFeeds);
+  const pooled = selectRelevantDealPool(rawDeals, params.browse_hot ? [] : watches, 110);
 
   const compactPool = pooled.map(({ idx, deal }) => ({
     idx,
@@ -1483,6 +1495,14 @@ async function scanDealsWithChollometro(params: {
   const schema = {
     type: "OBJECT",
     properties: {
+      market_summary: {
+        type: "STRING",
+        description: "Análisis inteligente y conciso en español (1-2 frases): rango habitual en España, umbral de buen chollo y si conviene comprar ahora o esperar.",
+      },
+      suggested_max_price: {
+        type: "NUMBER",
+        description: "Precio objetivo recomendado en € para crear una alerta de chollo real (opcional).",
+      },
       matches: {
         type: "ARRAY",
         items: {
@@ -1490,38 +1510,41 @@ async function scanDealsWithChollometro(params: {
           properties: {
             idx: { type: "NUMBER" },
             watch_id: { type: "STRING" },
+            deal_rating: { type: "STRING", enum: ["chollazo", "buen_precio", "correcto"] },
+            typical_price_est: { type: "STRING", description: "Precio habitual aproximado en España, ej. '~120 €'." },
             is_hot: { type: "BOOLEAN" },
             ai_verdict: {
               type: "STRING",
-              description: "Veredicto estilo Chollómetro en 1 frase corta (ej. 'Chollazo histórico · -35% habitual').",
+              description: "Veredicto estilo Chollómetro en 1 frase corta (por qué merece la pena o si tiene truco/envío/cupón).",
             },
           },
-          required: ["idx", "watch_id", "is_hot", "ai_verdict"],
+          required: ["idx", "watch_id", "deal_rating", "is_hot", "ai_verdict"],
         },
       },
       tips: {
         type: "ARRAY",
         items: { type: "STRING" },
-        description: "Si algún producto/categoría no tiene chollo activo ahora mismo, 1 consejo corto de qué precio objetivo esperar.",
+        description: "1-2 consejos breves y prácticos sobre alternativas o alertas.",
       },
     },
-    required: ["matches", "tips"],
+    required: ["market_summary", "matches", "tips"],
   };
 
   const prompt = params.browse_hot
     ? [
         "Eres un experto editor de Chollómetro España.",
-        `Selecciona los 10 mejores chollos reales de la lista (${watches[0].query}) priorizando mayor temperatura y relación calidad/precio.`,
-        "Para cada uno escribe un ai_verdict corto estilo Chollómetro (1 frase). Marca is_hot=true si temp >= 150.",
+        `Selecciona los 10 mejores chollos reales de la lista (${watches[0].query}) priorizando mayor temperatura, descuento real y tiendas fiables.`,
+        "Incluye un market_summary breve sobre qué destaca hoy, deal_rating ('chollazo'|'buen_precio'|'correcto'), typical_price_est aproximado y ai_verdict de 1 frase.",
         JSON.stringify(compactPool),
       ].join("\n")
     : [
         "Eres un experto analista de Chollómetro España.",
-        "Empareja los productos/categorías buscados por Miguel con las ofertas reales actuales del feed RSS.",
+        "Empareja los productos/categorías buscados por Miguel con las ofertas reales del feed RSS (incluyendo sinónimos y modelos equivalentes de esa categoría).",
         "Reglas:",
-        "- Solo devuelve coincidencias REALES y relevantes (sin inventar, sin forzar productos no relacionados).",
+        "- Solo devuelve coincidencias REALES de la lista (sin inventar URLs ni productos que no estén en el feed).",
         "- Respeta max_price si se indica.",
-        "- Marca is_hot=true si la temperatura >= 150° o es claramente un preciazo.",
+        "- Aunque haya 0 coincidencias exactas hoy en el feed, redacta siempre un market_summary útil con el rango normal en España, qué precio sería chollazo y sugiere suggested_max_price en € para vigilarlo.",
+        "- Asigna deal_rating ('chollazo' si es preciazo/histórico, 'buen_precio' si rebaja clara, 'correcto' si descuento moderado) y typical_price_est.",
         "- Máximo 12 matches ordenados por relevancia y temperatura.",
         "",
         "Búsquedas/Vigilancias:",
@@ -1532,15 +1555,24 @@ async function scanDealsWithChollometro(params: {
       ].join("\n");
 
   const { data: aiResult, modelUsed } = await callGeminiStructured<{
-    matches: Array<{ idx: number; watch_id: string; is_hot: boolean; ai_verdict: string }>;
+    market_summary?: string;
+    suggested_max_price?: number;
+    matches: Array<{
+      idx: number;
+      watch_id: string;
+      deal_rating?: "chollazo" | "buen_precio" | "correcto";
+      typical_price_est?: string;
+      is_hot: boolean;
+      ai_verdict: string;
+    }>;
     tips: string[];
   }>({
     geminiApiKey: params.geminiApiKey,
-    systemPrompt: "Analiza ofertas reales de Chollómetro con criterio estricto y veredictos concisos.",
+    systemPrompt: "Analiza ofertas reales de Chollómetro España con criterio estricto, precios de referencia realistas y veredictos concisos.",
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     schema,
     temperature: 0.15,
-    timeoutMs: 20000,
+    timeoutMs: 14000,
   });
 
   const matchedDeals: Array<Record<string, unknown>> = [];
@@ -1553,7 +1585,7 @@ async function scanDealsWithChollometro(params: {
     if (watch.max_price && deal.price && deal.price > watch.max_price) continue;
 
     const isPersistedWatch = watch.id !== "instant" && watch.id !== "browse";
-    const record = {
+    const dbRecord = {
       radar_id: isPersistedWatch ? watch.id : null,
       external_guid: deal.guid,
       title: deal.title,
@@ -1570,11 +1602,15 @@ async function scanDealsWithChollometro(params: {
       found_at: nowIso,
     };
 
-    matchedDeals.push(record);
+    matchedDeals.push({
+      ...dbRecord,
+      deal_rating: m.deal_rating || (dbRecord.is_hot ? "chollazo" : "buen_precio"),
+      typical_price_est: m.typical_price_est || null,
+    });
 
     if (isPersistedWatch) {
       try {
-        await params.supabase.from("deal_findings").upsert(record, { onConflict: "external_guid" });
+        await params.supabase.from("deal_findings").upsert(dbRecord, { onConflict: "external_guid" });
       } catch {
         // Ignorar si migration_v2.sql no está aplicada
       }
@@ -1597,6 +1633,8 @@ async function scanDealsWithChollometro(params: {
   return {
     ok: true,
     scanned_total: rawDeals.length,
+    market_summary: aiResult.market_summary || "",
+    suggested_max_price: aiResult.suggested_max_price || null,
     deals: matchedDeals,
     tips: aiResult.tips ?? [],
     model_used: modelUsed,

@@ -167,7 +167,42 @@
         <div id="cal-sync-status" class="sync-status-line hidden"></div>
 
         <div id="subpanel-calendar" class="subpanel">
-          <div id="agenda-list" class="list-stack"></div>
+          <div class="cal-toolbar">
+            <div class="segmented" id="cal-view-switch" role="tablist" aria-label="Modo de calendario">
+              <button type="button" class="seg-btn is-active" data-calview="month">Mes</button>
+              <button type="button" class="seg-btn" data-calview="list">Lista</button>
+            </div>
+            <div class="cal-legend">
+              <span><i class="dot dot-blue"></i>Cita</span>
+              <span><i class="dot dot-green"></i>Entreno</span>
+              <span><i class="dot dot-amber"></i>Aviso</span>
+            </div>
+          </div>
+
+          <div id="cal-month-widget" class="cal-card">
+            <div class="cal-nav">
+              <button id="cal-prev-month" class="icon-btn" type="button" aria-label="Mes anterior">‹</button>
+              <div class="cal-nav-center">
+                <strong id="cal-month-title">Diciembre 2026</strong>
+                <button id="cal-today-btn" class="pill-btn cal-today-btn" type="button">Hoy</button>
+              </div>
+              <button id="cal-next-month" class="icon-btn" type="button" aria-label="Mes siguiente">›</button>
+            </div>
+            <div class="cal-weekdays">
+              <span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span>
+            </div>
+            <div id="cal-grid" class="cal-grid"></div>
+          </div>
+
+          <div id="cal-selected-day-panel" class="cal-day-panel">
+            <div class="cal-day-head">
+              <strong id="cal-day-title">Hoy</strong>
+              <button id="cal-day-add-btn" class="btn btn-secondary btn-sm" type="button">+ Evento este día</button>
+            </div>
+            <div id="cal-day-items" class="list-stack"></div>
+          </div>
+
+          <div id="agenda-list" class="list-stack hidden"></div>
         </div>
 
         <div id="subpanel-notes" class="subpanel hidden">
@@ -221,37 +256,52 @@
         <div id="running-activities-list" class="list-stack"></div>
       </section>
 
-      <!-- PESTAÑA 4: CHOLLOS (ESTILO CHOLLÓMETRO) -->
+      <!-- PESTAÑA 4: CHOLLOS (ESTILO CHOLLÓMETRO INTELIGENTE) -->
       <section id="tab-prices" class="tab-panel hidden">
         <form id="instant-deal-form" class="instant-deal-bar">
-          <input id="instant-deal-input" type="text" placeholder="Analizar producto o categoría (ej. Garmin, OLED, zapatillas)..." />
-          <button id="instant-deal-btn" class="btn btn-secondary btn-sm" type="submit">Analizar</button>
-          <button id="watch-instant-btn" class="btn btn-primary btn-sm hidden" type="button">+ Vigilar</button>
+          <input id="instant-deal-input" type="text" placeholder="¿Qué producto o categoría buscas? (ej. Garmin, OLED, zapatillas...)" />
+          <button id="instant-deal-btn" class="btn btn-primary btn-sm" type="submit">Buscar</button>
         </form>
 
-        <div class="filter-row" id="deal-browse-pills">
-          <button type="button" class="filter-pill" data-browse-cat="todas">🔥 Top Hot</button>
-          <button type="button" class="filter-pill" data-browse-cat="electronica">💻 Electrónica</button>
-          <button type="button" class="filter-pill" data-browse-cat="telefonia">📱 Telefonía</button>
-          <button type="button" class="filter-pill" data-browse-cat="moda">👟 Deportes/Moda</button>
-          <button type="button" class="filter-pill" data-browse-cat="videojuegos">🎮 Gaming</button>
-          <button type="button" class="filter-pill" data-browse-cat="hogar">🏠 Hogar</button>
-          <button type="button" class="filter-pill" data-browse-cat="viajes">✈️ Viajes</button>
-        </div>
-
         <div class="panel-header-row wrap-row">
-          <span class="section-label" style="margin:0;">Rastreo Chollómetro</span>
-          <div class="btn-group">
-            <button id="scan-deals-btn" class="btn btn-secondary btn-sm" type="button">🔥 Mis chollos</button>
-            <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Vigilar</button>
+          <div class="segmented" id="deals-subtab-switch" role="tablist" aria-label="Vista de Chollos">
+            <button type="button" class="seg-btn is-active" data-dealsub="explore">Explorar</button>
+            <button type="button" class="seg-btn" data-dealsub="alerts">Mis Alertas <span id="alerts-count-badge">0</span></button>
           </div>
+          <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Alerta</button>
         </div>
 
-        <div id="deal-tips-box" class="ai-reason-box hidden"></div>
-        <div id="deal-findings-list" class="list-stack"></div>
+        <div id="subpanel-deals-explore" class="subpanel">
+          <div class="filter-row" id="deal-browse-pills">
+            <button type="button" class="filter-pill is-active" data-browse-cat="todas">🔥 Top Hoy</button>
+            <button type="button" class="filter-pill" data-browse-query="zapatillas running">👟 Zapatillas</button>
+            <button type="button" class="filter-pill" data-browse-query="Garmin reloj deportivo">⌚ Garmin</button>
+            <button type="button" class="filter-pill" data-browse-cat="electronica">💻 Electrónica</button>
+            <button type="button" class="filter-pill" data-browse-cat="telefonia">📱 Móviles</button>
+            <button type="button" class="filter-pill" data-browse-cat="videojuegos">🎮 Gaming</button>
+            <button type="button" class="filter-pill" data-browse-cat="hogar">🏠 Hogar</button>
+            <button type="button" class="filter-pill" data-browse-cat="viajes">✈️ Viajes</button>
+          </div>
 
-        <div class="section-label">Productos / categorías vigiladas</div>
-        <div id="prices-list" class="list-stack"></div>
+          <div id="deal-market-card" class="market-card hidden">
+            <div class="market-card-head">
+              <span class="badge badge-accent">✨ Análisis IA Chollómetro</span>
+              <button id="deal-market-watch-btn" class="btn btn-primary btn-sm hidden" type="button">🔔 Vigilar</button>
+            </div>
+            <p id="deal-market-summary" class="market-summary-text"></p>
+          </div>
+
+          <div id="deal-tips-box" class="ai-reason-box hidden"></div>
+          <div id="deal-findings-list" class="list-stack"></div>
+        </div>
+
+        <div id="subpanel-deals-alerts" class="subpanel hidden">
+          <div class="panel-header-row" style="margin-bottom:8px;">
+            <span class="section-label" style="margin:0;">Productos y categorías vigiladas</span>
+            <button id="scan-deals-btn" class="btn btn-secondary btn-sm" type="button">🔥 Escanear alertas</button>
+          </div>
+          <div id="prices-list" class="list-stack"></div>
+        </div>
       </section>
 
       <!-- PESTAÑA 5: CRYPTO -->

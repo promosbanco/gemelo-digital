@@ -1295,3 +1295,229 @@ body {
   font-weight: 700;
   cursor: pointer;
 }
+
+/* Modo Calendario Mensual Interactivo */
+.cal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cal-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cal-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.dot-blue {
+  background: var(--accent);
+}
+
+.dot-green {
+  background: var(--success);
+}
+
+.dot-amber {
+  background: #f59e0b;
+}
+
+.cal-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 12px;
+}
+
+.cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.cal-nav-center {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cal-nav-center strong {
+  font-size: 15px;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.cal-today-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.cal-cell {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 11px;
+  padding: 6px 2px 5px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text-primary);
+}
+
+.cal-cell.is-out {
+  color: var(--text-muted);
+  opacity: 0.45;
+}
+
+.cal-cell.is-today {
+  border-color: #93c5fd;
+  background: var(--accent-soft);
+}
+
+.cal-cell.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  opacity: 1;
+}
+
+.cal-cell-num {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.cal-cell-dots {
+  display: flex;
+  gap: 3px;
+  min-height: 6px;
+}
+
+.cal-cell.is-selected .dot {
+  background: #ffffff;
+}
+
+.cal-day-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cal-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.cal-day-head strong {
+  font-size: 14.5px;
+  text-transform: capitalize;
+}
+
+/* Chollómetro Inteligente UI */
+.subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.market-card {
+  background: linear-gradient(135deg, #f0f6ff 0%, #ffffff 100%);
+  border: 1px solid #bfdbfe;
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.market-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.market-summary-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.price-strike {
+  text-decoration: line-through;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  margin-left: 5px;
+}
+
+.rating-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.rating-chollazo {
+  background: #fee2e2;
+  color: #be123c;
+}
+
+.rating-buen_precio {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.rating-correcto {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}

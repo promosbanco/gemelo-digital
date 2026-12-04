@@ -7,7 +7,7 @@ const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v3.2"
+  PWA_VERSION: "v3.3"
 };
 
 (function () {
@@ -67,6 +67,16 @@ const CONFIG = {
     summaryNextRun: document.getElementById("summary-next-run"),
     syncCalBtn: document.getElementById("sync-cal-btn"),
     calSyncStatus: document.getElementById("cal-sync-status"),
+    calMonthWidget: document.getElementById("cal-month-widget"),
+    calMonthTitle: document.getElementById("cal-month-title"),
+    calPrevMonth: document.getElementById("cal-prev-month"),
+    calNextMonth: document.getElementById("cal-next-month"),
+    calTodayBtn: document.getElementById("cal-today-btn"),
+    calGrid: document.getElementById("cal-grid"),
+    calSelectedDayPanel: document.getElementById("cal-selected-day-panel"),
+    calDayTitle: document.getElementById("cal-day-title"),
+    calDayAddBtn: document.getElementById("cal-day-add-btn"),
+    calDayItems: document.getElementById("cal-day-items"),
     agendaList: document.getElementById("agenda-list"),
     notesQuickForm: document.getElementById("notes-quick-form"),
     notesQuickInput: document.getElementById("notes-quick-input"),
@@ -85,8 +95,13 @@ const CONFIG = {
     instantDealForm: document.getElementById("instant-deal-form"),
     instantDealInput: document.getElementById("instant-deal-input"),
     instantDealBtn: document.getElementById("instant-deal-btn"),
-    watchInstantBtn: document.getElementById("watch-instant-btn"),
+    alertsCountBadge: document.getElementById("alerts-count-badge"),
+    subpanelDealsExplore: document.getElementById("subpanel-deals-explore"),
+    subpanelDealsAlerts: document.getElementById("subpanel-deals-alerts"),
     dealBrowsePills: document.getElementById("deal-browse-pills"),
+    dealMarketCard: document.getElementById("deal-market-card"),
+    dealMarketSummary: document.getElementById("deal-market-summary"),
+    dealMarketWatchBtn: document.getElementById("deal-market-watch-btn"),
     scanDealsBtn: document.getElementById("scan-deals-btn"),
     dealTipsBox: document.getElementById("deal-tips-box"),
     dealFindingsList: document.getElementById("deal-findings-list"),
@@ -311,7 +326,14 @@ const CONFIG = {
   let toastTimer = null;
   let chatHistory = [];
   let currentAgendaSubtab = "calendar";
+  let currentCalView = "month";
+  let calCursorDate = new Date();
+  let selectedCalDate = getLocalYmd();
   let currentNoteFilter = "all";
+  let currentDealsSubtab = "explore";
+  let lastDealsScanAt = 0;
+  let lastSearchContext = null;
+  let cachedRadars = [];
   let lastGoogleSyncAt = 0;
   let syncInProgress = false;
   let currentNextWorkout = null;
@@ -583,6 +605,10 @@ const CONFIG = {
 
     if (tabName === "agenda" && currentSession) {
       syncGoogleCalendarAuto({ silent: true });
+    } else if (tabName === "prices" && currentSession) {
+      if (Date.now() - lastDealsScanAt > 10 * 60 * 1000) {
+        runChollometroScan({ category: "todas", browseHot: true, silent: true });
+      }
     } else if (tabName === "crypto" && currentSession) {
       loadCrypto({ withLivePrices: true });
     }
@@ -1613,17 +1639,189 @@ const CONFIG = {
     return htmlParts.join("");
   }
 
+  function switchCalView(view) {
+    currentCalView = view;
+    document.querySelectorAll("#cal-view-switch .seg-btn").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.getAttribute("data-calview") === view);
+    });
+    const isMonth = view === "month";
+    els.calMonthWidget.classList.toggle("hidden", !isMonth);
+    els.calSelectedDayPanel.classList.toggle("hidden", !isMonth);
+    els.agendaList.classList.toggle("hidden", isMonth);
+  }
+
+  document.querySelectorAll("#cal-view-switch .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchCalView(btn.getAttribute("data-calview")));
+  });
+
+  function renderMonthlyCalendar(events, notes, plans) {
+    if (!els.calGrid) return;
+    const year = calCursorDate.getFullYear();
+    const month = calCursorDate.getMonth();
+    const todayYmd = getLocalYmd();
+
+    els.calMonthTitle.textContent = new Intl.DateTimeFormat("es-ES", {
+      month: "long",
+      year: "numeric"
+    }).format(new Date(year, month, 1));
+
+    const eventDays = new Set((events || []).map((e) => getLocalYmd(new Date(e.event_date))));
+    const planDays = new Set((plans || []).map((p) => String(p.planned_date || "").slice(0, 10)));
+    const noteDays = new Set(
+      (notes || [])
+        .filter((n) => !n.done && n.remind_at)
+        .map((n) => getLocalYmd(new Date(n.remind_at)))
+    );
+
+    const firstDay = new Date(year, month, 1);
+    const startOffset = (firstDay.getDay() + 6) % 7; // Lunes = 0
+    const gridStart = new Date(year, month, 1 - startOffset);
+
+    const cells = [];
+    for (let i = 0; i < 42; i += 1) {
+      const cellDate = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      const ymd = getLocalYmd(cellDate);
+      const isOut = cellDate.getMonth() !== month;
+      const isToday = ymd === todayYmd;
+      const isSelected = ymd === selectedCalDate;
+
+      const dots = [];
+      if (eventDays.has(ymd)) dots.push('<i class="dot dot-blue"></i>');
+      if (planDays.has(ymd)) dots.push('<i class="dot dot-green"></i>');
+      if (noteDays.has(ymd)) dots.push('<i class="dot dot-amber"></i>');
+
+      const cls = [
+        "cal-cell",
+        isOut ? "is-out" : "",
+        isToday ? "is-today" : "",
+        isSelected ? "is-selected" : ""
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      cells.push(`
+        <button type="button" class="${cls}" data-calday="${ymd}">
+          <span class="cal-cell-num">${cellDate.getDate()}</span>
+          <span class="cal-cell-dots">${dots.join("")}</span>
+        </button>
+      `);
+    }
+    els.calGrid.innerHTML = cells.join("");
+
+    // Render Selected Day Panel
+    const selObj = new Date(`${selectedCalDate}T12:00:00`);
+    const dayTitle = new Intl.DateTimeFormat("es-ES", {
+      weekday: "long",
+      day: "numeric",
+      month: "long"
+    }).format(selObj);
+    const prefix = selectedCalDate === todayYmd ? "HOY · " : "";
+    els.calDayTitle.textContent = `${prefix}${dayTitle}`;
+
+    const dayEvents = (events || []).filter((e) => getLocalYmd(new Date(e.event_date)) === selectedCalDate);
+    const dayPlans = (plans || []).filter((p) => String(p.planned_date || "").slice(0, 10) === selectedCalDate);
+    const dayNotes = (notes || []).filter((n) => !n.done && n.remind_at && getLocalYmd(new Date(n.remind_at)) === selectedCalDate);
+
+    const dayHtml = [];
+    for (const evItem of dayEvents) {
+      const rel = formatRelativeEventTime(evItem.event_date);
+      const calBadge = evItem.synced_google_cal
+        ? '<span class="badge badge-success">Google Cal</span>'
+        : '<span class="badge badge-warning">Pend. sync</span>';
+      dayHtml.push(`
+        <article class="item-card">
+          <div class="item-top">
+            <div>
+              <h3 class="item-title">${escapeHtml(formatTimeOnly(evItem.event_date))} · ${escapeHtml(evItem.title)}</h3>
+              <div class="item-meta">${rel ? `${escapeHtml(rel)}` : "Evento"}${evItem.notes ? ` · ${escapeHtml(evItem.notes)}` : ""}</div>
+            </div>
+            ${calBadge}
+          </div>
+          <div class="item-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-action="edit-event" data-id="${escapeHtml(evItem.id)}">Editar</button>
+            <button class="btn btn-danger btn-sm" type="button" data-action="delete-event" data-id="${escapeHtml(evItem.id)}">Borrar</button>
+          </div>
+        </article>
+      `);
+    }
+
+    for (const p of dayPlans) {
+      dayHtml.push(`
+        <article class="item-card is-highlight">
+          <div class="item-top">
+            <div>
+              <h3 class="item-title">🏃 ${escapeHtml(p.session_type)}</h3>
+              <div class="item-meta">${escapeHtml(p.description)} (${p.target_distance_km ?? "?"} km · ${escapeHtml(p.target_pace || "Libre")})</div>
+            </div>
+            <span class="badge badge-success">Running</span>
+          </div>
+        </article>
+      `);
+    }
+
+    for (const n of dayNotes) {
+      dayHtml.push(`
+        <article class="item-card">
+          <div class="item-top">
+            <div>
+              <h3 class="item-title">⏰ ${escapeHtml(formatTimeOnly(n.remind_at))} · ${escapeHtml(n.content)}</h3>
+              <div class="item-meta">Recordatorio [${escapeHtml(n.category || "general")}]</div>
+            </div>
+            <span class="badge badge-warning">Aviso</span>
+          </div>
+        </article>
+      `);
+    }
+
+    els.calDayItems.innerHTML =
+      dayHtml.length > 0
+        ? dayHtml.join("")
+        : '<div class="empty-box">Día libre. Toca <strong>+ Evento este día</strong> o pídeselo a Gemini.</div>';
+  }
+
+  els.calPrevMonth.addEventListener("click", () => {
+    calCursorDate = new Date(calCursorDate.getFullYear(), calCursorDate.getMonth() - 1, 1);
+    renderMonthlyCalendar(cachedEvents, cachedNotes, cachedPlans);
+  });
+
+  els.calNextMonth.addEventListener("click", () => {
+    calCursorDate = new Date(calCursorDate.getFullYear(), calCursorDate.getMonth() + 1, 1);
+    renderMonthlyCalendar(cachedEvents, cachedNotes, cachedPlans);
+  });
+
+  els.calTodayBtn.addEventListener("click", () => {
+    calCursorDate = new Date();
+    selectedCalDate = getLocalYmd();
+    renderMonthlyCalendar(cachedEvents, cachedNotes, cachedPlans);
+  });
+
+  els.calGrid.addEventListener("click", (ev) => {
+    const cell = ev.target.closest("[data-calday]");
+    if (!cell) return;
+    selectedCalDate = cell.getAttribute("data-calday");
+    const [y, m] = selectedCalDate.split("-").map(Number);
+    if (y !== calCursorDate.getFullYear() || m - 1 !== calCursorDate.getMonth()) {
+      calCursorDate = new Date(y, m - 1, 1);
+    }
+    renderMonthlyCalendar(cachedEvents, cachedNotes, cachedPlans);
+  });
+
+  els.calDayAddBtn.addEventListener("click", () => openAgendaEventModal(null, selectedCalDate));
+
   async function loadAgendaAndNotes() {
     if (!supabaseClient) return;
-    const yesterdayIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const pastWindowIso = new Date(Date.now() - 35 * 24 * 3600 * 1000).toISOString();
+    const futureWindowIso = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+    const listCutoffMs = Date.now() - 24 * 3600 * 1000;
 
     const [agendaRes, notesRes] = await Promise.all([
       supabaseClient
         .from("agenda_events")
         .select("*")
-        .gte("event_date", yesterdayIso)
+        .gte("event_date", pastWindowIso)
+        .lte("event_date", futureWindowIso)
         .order("event_date", { ascending: true })
-        .limit(50),
+        .limit(150),
       supabaseClient
         .from("inbox_notes")
         .select("*")
@@ -1634,6 +1832,7 @@ const CONFIG = {
 
     const events = agendaRes.data || [];
     cachedEvents = events;
+    const upcomingEvents = events.filter((e) => Date.parse(e.event_date) >= listCutoffMs);
     const upcomingEvent = events.find((e) => Date.parse(e.event_date) >= Date.now() - 3600 * 1000);
     els.summaryNextEvent.textContent = upcomingEvent
       ? `${formatTimeOnly(upcomingEvent.event_date)} · ${upcomingEvent.title}`
@@ -1641,10 +1840,10 @@ const CONFIG = {
 
     if (agendaRes.error) {
       els.agendaList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(agendaRes.error.message)}</div>`;
-    } else if (events.length === 0) {
+    } else if (upcomingEvents.length === 0) {
       els.agendaList.innerHTML = '<div class="empty-box">No tienes citas próximas. Pulsa <strong>+ Evento</strong>, <strong>↻ Sync</strong> o pídeselo a Gemini.</div>';
     } else {
-      els.agendaList.innerHTML = renderAgendaGrouped(events);
+      els.agendaList.innerHTML = renderAgendaGrouped(upcomingEvents);
     }
 
     const allNotes = notesRes.data || [];
@@ -1653,7 +1852,8 @@ const CONFIG = {
     const doneNotesAll = allNotes.filter((n) => n.done);
     els.summaryNotesCount.textContent = pendingNotesAll.length === 1 ? "1 pendiente" : `${pendingNotesAll.length} pendientes`;
 
-    renderDailySummaryPreview(events, allNotes, cachedPlans);
+    renderDailySummaryPreview(upcomingEvents, allNotes, cachedPlans);
+    renderMonthlyCalendar(events, allNotes, cachedPlans);
 
     const filterCat = (arr) =>
       currentNoteFilter === "all"
@@ -1739,9 +1939,11 @@ const CONFIG = {
     loadAgendaAndNotes();
   });
 
-  function openAgendaEventModal(existingEvent = null) {
+  function openAgendaEventModal(existingEvent = null, prefillYmd = null) {
     const defaultDate = existingEvent
       ? toDatetimeLocalInput(existingEvent.event_date)
+      : prefillYmd
+      ? `${prefillYmd}T10:00`
       : (() => {
           const t = new Date(Date.now() + 24 * 3600 * 1000);
           t.setHours(10, 0, 0, 0);
@@ -1858,7 +2060,7 @@ const CONFIG = {
 
   els.addNoteFab.addEventListener("click", () => openNoteModal(null));
 
-  els.agendaList.addEventListener("click", async (ev) => {
+  const handleAgendaItemClick = async (ev) => {
     const editBtn = ev.target.closest("button[data-action='edit-event']");
     if (editBtn) {
       const evObj = cachedEvents.find((e) => e.id === editBtn.getAttribute("data-id"));
@@ -1881,7 +2083,10 @@ const CONFIG = {
       showToast(`Error: ${err.message}`);
       delBtn.disabled = false;
     }
-  });
+  };
+
+  els.agendaList.addEventListener("click", handleAgendaItemClick);
+  els.calDayItems.addEventListener("click", handleAgendaItemClick);
 
   const handleNotesContainerClick = async (ev) => {
     const editBtn = ev.target.closest("button[data-action='edit-note']");
@@ -2373,8 +2578,21 @@ Cuerpo JSON:
   });
 
   // ============================================================================
-  // CHOLLÓMETRO (PRODUCTO / CATEGORÍA + EXPLORADOR DE CATEGORÍAS)
+  // CHOLLÓMETRO INTELIGENTE (EXPLORADOR + ANÁLISIS DE MERCADO + MIS ALERTAS)
   // ============================================================================
+  function switchDealsSubtab(subtab) {
+    currentDealsSubtab = subtab;
+    document.querySelectorAll("#deals-subtab-switch .seg-btn").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.getAttribute("data-dealsub") === subtab);
+    });
+    els.subpanelDealsExplore.classList.toggle("hidden", subtab !== "explore");
+    els.subpanelDealsAlerts.classList.toggle("hidden", subtab !== "alerts");
+  }
+
+  document.querySelectorAll("#deals-subtab-switch .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchDealsSubtab(btn.getAttribute("data-dealsub")));
+  });
+
   function parseRadarMeta(row) {
     let category = row.category || "todas";
     let minTemp = row.min_temp ?? 100;
@@ -2388,7 +2606,25 @@ Cuerpo JSON:
     return { category, minTemp, maxPrice };
   }
 
-  function renderDealFindings(deals, tips = []) {
+  function renderDealFindings(deals, tips = [], marketSummary = "", suggestedMaxPrice = null, queryLabel = null) {
+    if (marketSummary) {
+      els.dealMarketSummary.textContent = marketSummary;
+      els.dealMarketCard.classList.remove("hidden");
+      if (queryLabel) {
+        lastSearchContext = { query: queryLabel, suggestedMaxPrice };
+        els.dealMarketWatchBtn.textContent = suggestedMaxPrice
+          ? `🔔 Vigilar «${queryLabel}» (≤ ${suggestedMaxPrice} €)`
+          : `🔔 Vigilar «${queryLabel}»`;
+        els.dealMarketWatchBtn.classList.remove("hidden");
+      } else {
+        lastSearchContext = null;
+        els.dealMarketWatchBtn.classList.add("hidden");
+      }
+    } else {
+      els.dealMarketCard.classList.add("hidden");
+      els.dealMarketWatchBtn.classList.add("hidden");
+    }
+
     if (Array.isArray(tips) && tips.length > 0) {
       els.dealTipsBox.innerHTML = tips.map((t) => `• ${escapeHtml(t)}`).join("<br>");
       els.dealTipsBox.classList.remove("hidden");
@@ -2397,16 +2633,28 @@ Cuerpo JSON:
     }
 
     if (!deals || deals.length === 0) {
-      els.dealFindingsList.innerHTML =
-        '<div class="empty-box">Toca una categoría arriba (ej. <strong>🔥 Top Hot</strong>) o escribe un producto/categoría para analizar Chollómetro al instante.</div>';
+      els.dealFindingsList.innerHTML = queryLabel
+        ? '<div class="empty-box">No hay ofertas activas exactas en el feed de hoy, pero arriba tienes el análisis de precio objetivo para crear tu alerta en 1 toque.</div>'
+        : '<div class="empty-box">Cargando chollos o toca una categoría arriba para explorar ofertas reales.</div>';
       return;
     }
+
+    const ratingLabels = {
+      chollazo: "🔥 Chollazo",
+      buen_precio: "👍 Buen precio",
+      correcto: "⚖️ Correcto"
+    };
 
     els.dealFindingsList.innerHTML = deals
       .map((deal) => {
         const temp = Number(deal.temperature || 0);
         const tempClass = temp >= 150 ? "temp-pill" : "temp-pill is-warm";
         const priceLabel = deal.price_text || (deal.price ? `${deal.price} €` : "Ver precio");
+        const ratingKey = deal.deal_rating || (deal.is_hot ? "chollazo" : "buen_precio");
+        const ratingText = ratingLabels[ratingKey] || "👍 Buen precio";
+        const typicalHtml = deal.typical_price_est
+          ? `<span class="price-strike">${escapeHtml(deal.typical_price_est)}</span>`
+          : "";
         const imgHtml = deal.image_url
           ? `<img class="deal-thumb" src="${escapeHtml(sanitizeUrl(deal.image_url))}" alt="" loading="lazy" />`
           : "";
@@ -2420,15 +2668,18 @@ Cuerpo JSON:
                   <span class="${tempClass}">🔥 ${temp}°</span>
                 </div>
                 <div class="item-meta">
-                  <strong>${escapeHtml(priceLabel)}</strong>
+                  <strong>${escapeHtml(priceLabel)}</strong>${typicalHtml}
                   ${deal.store ? ` · ${escapeHtml(deal.store)}` : ""}
-                  ${deal.category ? ` · <span class="badge badge-accent">${escapeHtml(deal.category)}</span>` : ""}
+                </div>
+                <div class="metrics-row" style="margin-top:5px;">
+                  <span class="rating-pill rating-${escapeHtml(ratingKey)}">${escapeHtml(ratingText)}</span>
+                  ${deal.category ? `<span class="badge badge-accent">${escapeHtml(deal.category)}</span>` : ""}
                 </div>
               </div>
             </div>
             ${deal.ai_verdict ? `<div class="ai-reason-box">${escapeHtml(deal.ai_verdict)}</div>` : ""}
             <div class="item-actions">
-              <a class="btn btn-primary btn-sm" href="${escapeHtml(sanitizeUrl(deal.url))}" target="_blank" rel="noopener noreferrer">Ver chollo</a>
+              <a class="btn btn-primary btn-sm" href="${escapeHtml(sanitizeUrl(deal.url))}" target="_blank" rel="noopener noreferrer">Ir al chollo ↗</a>
             </div>
           </article>
         `;
@@ -2451,19 +2702,21 @@ Cuerpo JSON:
         .limit(12)
     ]);
 
-    if (!findingsRes.error) {
-      renderDealFindings(findingsRes.data || [], []);
-    } else {
-      renderDealFindings([], []);
+    if (!findingsRes.error && (findingsRes.data || []).length > 0 && lastDealsScanAt === 0) {
+      renderDealFindings(findingsRes.data || [], [], "Últimos chollos encontrados para tus alertas.", null, null);
     }
 
     const data = radarRes.data || [];
+    cachedRadars = data;
+    const activeCount = data.filter((r) => r.active).length;
+    if (els.alertsCountBadge) els.alertsCountBadge.textContent = String(activeCount);
+
     if (radarRes.error) {
       els.pricesList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(radarRes.error.message)}</div>`;
       return;
     }
     if (data.length === 0) {
-      els.pricesList.innerHTML = '<div class="empty-box">Sin productos o categorías vigiladas. Pulsa <strong>+ Vigilar</strong> o pídeselo a Gemini.</div>';
+      els.pricesList.innerHTML = '<div class="empty-box">Sin alertas guardadas. Busca cualquier producto arriba y pulsa <strong>🔔 Vigilar</strong> o usa <strong>+ Alerta</strong>.</div>';
       return;
     }
 
@@ -2471,8 +2724,8 @@ Cuerpo JSON:
       .map((row) => {
         const meta = parseRadarMeta(row);
         const badge = !row.active
-          ? '<span class="badge badge-warning">Pausado</span>'
-          : '<span class="badge badge-accent">Vigilando</span>';
+          ? '<span class="badge badge-warning">Pausada</span>'
+          : '<span class="badge badge-accent">Activa</span>';
         return `
           <article class="item-card">
             <div class="item-top">
@@ -2488,6 +2741,7 @@ Cuerpo JSON:
             </div>
             <div class="item-actions">
               <button class="btn btn-secondary btn-sm" type="button" data-action="scan-one-deal" data-query="${escapeHtml(row.product_name)}" data-cat="${escapeHtml(meta.category)}">Buscar ahora</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="edit-price" data-id="${escapeHtml(row.id)}">Editar</button>
               <button class="btn btn-secondary btn-sm" type="button" data-action="toggle-price" data-id="${escapeHtml(row.id)}" data-active="${row.active}">
                 ${row.active ? "Pausar" : "Activar"}
               </button>
@@ -2499,10 +2753,13 @@ Cuerpo JSON:
       .join("");
   }
 
-  async function runChollometroScan({ query = null, category = null, browseHot = false } = {}) {
+  async function runChollometroScan({ query = null, category = null, browseHot = false, silent = false } = {}) {
+    switchDealsSubtab("explore");
     els.scanDealsBtn.disabled = true;
     els.instantDealBtn.disabled = true;
     els.scanDealsBtn.textContent = "Analizando...";
+    els.dealFindingsList.innerHTML = '<div class="empty-box">Analizando Chollómetro con Gemini...</div>';
+
     try {
       const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
         mode: "scan_deals",
@@ -2510,91 +2767,104 @@ Cuerpo JSON:
         ...(category ? { category } : {}),
         ...(browseHot ? { browse_hot: true } : {})
       });
-      renderDealFindings(res.deals || [], res.tips || []);
-      showToast(`Analizados ${res.scanned_total || 0} chollos (${(res.deals || []).length} destacados).`);
+      lastDealsScanAt = Date.now();
+      renderDealFindings(
+        res.deals || [],
+        res.tips || [],
+        res.market_summary || "",
+        res.suggested_max_price || null,
+        query || null
+      );
+      if (!silent) {
+        showToast(`Analizados ${res.scanned_total || 0} chollos (${(res.deals || []).length} destacados).`);
+      }
       if (!query && !browseHot) await loadPrices();
     } catch (err) {
-      showToast(err.message);
+      els.dealFindingsList.innerHTML = `<div class="empty-box">${escapeHtml(err.message)}</div>`;
+      if (!silent) showToast(err.message);
     } finally {
       els.scanDealsBtn.disabled = false;
       els.instantDealBtn.disabled = false;
-      els.scanDealsBtn.textContent = "🔥 Mis chollos";
+      els.scanDealsBtn.textContent = "🔥 Escanear alertas";
     }
   }
-
-  els.instantDealInput.addEventListener("input", () => {
-    els.watchInstantBtn.classList.toggle("hidden", !els.instantDealInput.value.trim());
-  });
 
   els.instantDealForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const q = els.instantDealInput.value.trim();
     if (!q) return;
+    document.querySelectorAll("#deal-browse-pills .filter-pill").forEach((el) => el.classList.remove("is-active"));
     await runChollometroScan({ query: q });
   });
 
-  els.watchInstantBtn.addEventListener("click", async () => {
-    const q = els.instantDealInput.value.trim();
-    if (!q) return;
-    try {
-      await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
-        mode: "save_price_watch",
-        product_name: q,
-        category: "todas",
-        min_temp: 100
-      });
-      showToast(`Vigilando «${q}» en Chollómetro.`);
-      els.watchInstantBtn.classList.add("hidden");
-      await loadPrices();
-    } catch (err) {
-      showToast(err.message);
-    }
+  els.dealMarketWatchBtn.addEventListener("click", () => {
+    if (!lastSearchContext?.query) return;
+    openPriceWatchModal(null, {
+      product_name: lastSearchContext.query,
+      target_price: lastSearchContext.suggestedMaxPrice
+    });
   });
 
   els.dealBrowsePills.addEventListener("click", async (ev) => {
-    const pill = ev.target.closest("[data-browse-cat]");
+    const pill = ev.target.closest(".filter-pill");
     if (!pill) return;
-    const cat = pill.getAttribute("data-browse-cat");
     document.querySelectorAll("#deal-browse-pills .filter-pill").forEach((el) => {
       el.classList.toggle("is-active", el === pill);
     });
-    await runChollometroScan({ category: cat, browseHot: true });
+    const q = pill.getAttribute("data-browse-query");
+    const cat = pill.getAttribute("data-browse-cat");
+    if (q) {
+      els.instantDealInput.value = q;
+      await runChollometroScan({ query: q });
+    } else if (cat) {
+      await runChollometroScan({ category: cat, browseHot: true });
+    }
   });
 
   els.scanDealsBtn.addEventListener("click", () => runChollometroScan());
 
-  document.getElementById("add-price-fab").addEventListener("click", () => {
+  function openPriceWatchModal(existingWatch = null, prefill = null) {
+    const meta = existingWatch ? parseRadarMeta(existingWatch) : null;
+    const initName = existingWatch?.product_name || prefill?.product_name || "";
+    const initCat = meta?.category || "todas";
+    const initTemp = meta?.minTemp ?? 100;
+    const initPrice = meta?.maxPrice ?? prefill?.target_price ?? "";
+
     openModal(
-      "Vigilar producto o categoría",
+      existingWatch ? "Editar alerta de chollo" : "Vigilar producto o categoría",
       `
       <form id="modal-price-form" class="stack-form">
         <div class="field">
           <label for="m-price-name">Producto o categoría a rastrear</label>
-          <input id="m-price-name" type="text" required placeholder="Ej. Garmin Forerunner 265, TV OLED, Zapatillas running" />
+          <input id="m-price-name" type="text" required value="${escapeHtml(initName)}" placeholder="Ej. Garmin Forerunner 265, TV OLED, Zapatillas running" />
         </div>
         <div class="field-row">
           <div class="field">
             <label for="m-price-cat">Categoría Chollómetro</label>
             <select id="m-price-cat">
-              <option value="todas">Todas</option>
-              <option value="electronica">Electrónica / Tech</option>
-              <option value="telefonia">Telefonía</option>
-              <option value="moda">Deportes / Moda / Zapatillas</option>
-              <option value="videojuegos">Videojuegos / Gaming</option>
-              <option value="hogar">Hogar y Bricolaje</option>
-              <option value="viajes">Viajes y Ocio</option>
+              ${[
+                ["todas", "Todas"],
+                ["electronica", "Electrónica / Tech"],
+                ["telefonia", "Telefonía"],
+                ["moda", "Deportes / Moda / Zapatillas"],
+                ["videojuegos", "Videojuegos / Gaming"],
+                ["hogar", "Hogar y Bricolaje"],
+                ["viajes", "Viajes y Ocio"]
+              ]
+                .map(([val, lbl]) => `<option value="${val}" ${initCat === val ? "selected" : ""}>${lbl}</option>`)
+                .join("")}
             </select>
           </div>
           <div class="field">
             <label for="m-price-temp">Temperatura mín. (°)</label>
-            <input id="m-price-temp" type="number" min="0" step="25" value="100" />
+            <input id="m-price-temp" type="number" min="0" step="25" value="${escapeHtml(String(initTemp))}" />
           </div>
         </div>
         <div class="field">
           <label for="m-price-target">Precio máximo opcional (€)</label>
-          <input id="m-price-target" type="number" step="1" min="1" placeholder="Opcional (ej. 250)" />
+          <input id="m-price-target" type="number" step="1" min="1" value="${escapeHtml(String(initPrice))}" placeholder="Opcional (ej. 250)" />
         </div>
-        <button class="btn btn-primary btn-block" type="submit">Empezar a vigilar</button>
+        <button class="btn btn-primary btn-block" type="submit">${existingWatch ? "Guardar cambios" : "Empezar a vigilar"}</button>
       </form>
       `
     );
@@ -2602,22 +2872,44 @@ Cuerpo JSON:
     document.getElementById("modal-price-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const rawTarget = document.getElementById("m-price-target").value.trim();
+      const productName = document.getElementById("m-price-name").value.trim();
+      const cat = document.getElementById("m-price-cat").value;
+      const minTemp = Number(document.getElementById("m-price-temp").value) || 100;
+      const targetPrice = rawTarget ? Number(rawTarget) : null;
+
       try {
-        await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
-          mode: "save_price_watch",
-          product_name: document.getElementById("m-price-name").value.trim(),
-          category: document.getElementById("m-price-cat").value,
-          min_temp: Number(document.getElementById("m-price-temp").value) || 100,
-          target_price: rawTarget ? Number(rawTarget) : null
-        });
+        if (existingWatch) {
+          const { error } = await supabaseClient
+            .from("price_radar")
+            .update({
+              product_name: productName,
+              category: cat,
+              min_temp: minTemp,
+              target_price: targetPrice ?? 99999,
+              store: `chollometro:${cat}|${minTemp}`
+            })
+            .eq("id", existingWatch.id);
+          if (error) throw error;
+          showToast("Alerta actualizada.");
+        } else {
+          await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+            mode: "save_price_watch",
+            product_name: productName,
+            category: cat,
+            min_temp: minTemp,
+            target_price: targetPrice
+          });
+          showToast("Añadido al radar Chollómetro.");
+        }
         closeModal();
-        showToast("Añadido al radar Chollómetro.");
         await loadPrices();
       } catch (err) {
         showToast(`Error: ${err.message}`);
       }
     });
-  });
+  }
+
+  document.getElementById("add-price-fab").addEventListener("click", () => openPriceWatchModal(null, null));
 
   els.pricesList.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("button[data-action]");
@@ -2629,6 +2921,9 @@ Cuerpo JSON:
         query: btn.getAttribute("data-query"),
         category: btn.getAttribute("data-cat")
       });
+    } else if (action === "edit-price") {
+      const watch = cachedRadars.find((r) => r.id === id);
+      if (watch) openPriceWatchModal(watch, null);
     } else if (action === "toggle-price") {
       const current = btn.getAttribute("data-active") === "true";
       await supabaseClient.from("price_radar").update({ active: !current }).eq("id", id);
