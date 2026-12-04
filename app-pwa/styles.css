@@ -1157,3 +1157,112 @@ body {
   background: var(--warning-soft);
   color: var(--warning);
 }
+
+/* Extras v3.1: Formularios rápidos, barra de progreso, diagnóstico y chips */
+.inline-quick-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 5px 8px;
+}
+
+.inline-quick-form input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 14.5px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.sync-status-line.is-warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.day-group-header {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin: 6px 2px 2px;
+}
+
+.progress-wrap {
+  width: 100%;
+  height: 6px;
+  background: rgba(0, 102, 255, 0.14);
+  border-radius: 99px;
+  overflow: hidden;
+  margin-top: 7px;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: width 0.3s ease;
+}
+
+.progress-meta {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 3px;
+}
+
+.diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.diag-row strong {
+  display: block;
+  color: var(--text-primary);
+}
+
+.diag-row small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.chat-code {
+  background: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.chip-select-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.delta-up {
+  color: var(--success);
+  font-weight: 700;
+}
+
+.delta-down {
+  color: var(--danger);
+  font-weight: 700;
+}

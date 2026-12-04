@@ -1,5 +1,7 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+const EDGE_VERSION = "v2.1";
+
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -50,18 +52,44 @@ const CHOLLOMETRO_CATEGORY_SLUGS: Record<string, string> = {
   bricolaje: "jardin-y-bricolaje",
 };
 
+const COINGECKO_IDS: Record<string, string> = {
+  BTC: "bitcoin",
+  ETH: "ethereum",
+  SOL: "solana",
+  ADA: "cardano",
+  XRP: "ripple",
+  DOT: "polkadot",
+  AVAX: "avalanche-2",
+  LINK: "chainlink",
+  MATIC: "matic-network",
+  POL: "polygon-ecosystem-token",
+  BNB: "binancecoin",
+  DOGE: "dogecoin",
+  LTC: "litecoin",
+  UNI: "uniswap",
+  ATOM: "cosmos",
+  ARB: "arbitrum",
+  OP: "optimism",
+  SUI: "sui",
+  TON: "the-open-network",
+};
+
 interface IngestAction {
   type:
     | "agenda_event"
+    | "update_agenda_event"
     | "delete_agenda_event"
     | "price_radar"
     | "crypto_alert"
     | "inbox_note"
     | "complete_note"
-    | "running_rpe";
+    | "running_rpe"
+    | "log_run";
   event_id?: string;
   note_id?: string;
   title?: string;
+  date_local?: string;
+  time_local?: string;
   event_date?: string;
   duration_min?: number;
   notes?: string;
@@ -75,8 +103,14 @@ interface IngestAction {
   condition?: "above" | "below" | "signal";
   threshold?: number;
   content?: string;
+  remind_date_local?: string;
+  remind_time_local?: string;
   remind_at?: string;
   rpe_notes?: string;
+  name?: string;
+  distance_km?: number;
+  duration_min_run?: number;
+  avg_hr?: number;
 }
 
 interface ChatHistoryItem {
@@ -103,8 +137,8 @@ interface ChollometroDeal {
   published_at: string | null;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify({ version: EDGE_VERSION, ...body }), {
     status,
     headers: {
       ...corsHeaders,
@@ -134,14 +168,21 @@ function isMissingSchemaError(err: unknown): boolean {
   );
 }
 
-function formatNowInTimezone(timezone: string): {
-  isoLocal: string;
-  todayDate: string;
-  weekday: string;
+// ============================================================================
+// UTILIDADES PRECISAS DE ZONA HORARIA Y PARSEO DE FECHA/HORA EN ESPAÑOL
+// ============================================================================
+function getLocalPartsInTimezone(date: Date, timezone: string): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  ymd: string;
+  hm: string;
 } {
-  const now = new Date();
   try {
-    const formatter = new Intl.DateTimeFormat("sv-SE", {
+    const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: timezone,
       year: "numeric",
       month: "2-digit",
@@ -149,18 +190,278 @@ function formatNowInTimezone(timezone: string): {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-      hour12: false,
-    });
-    const weekday = new Intl.DateTimeFormat("es-ES", {
-      timeZone: timezone,
-      weekday: "long",
-    }).format(now);
-    const isoLocal = formatter.format(now).replace(" ", "T");
-    return { isoLocal, todayDate: isoLocal.slice(0, 10), weekday };
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+    const year = get("year");
+    const month = get("month");
+    const day = get("day");
+    const hour = get("hour") % 24;
+    const minute = get("minute");
+    const second = get("second");
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return {
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      ymd: `${year}-${pad(month)}-${pad(day)}`,
+      hm: `${pad(hour)}:${pad(minute)}`,
+    };
   } catch {
-    const iso = now.toISOString();
-    return { isoLocal: iso, todayDate: iso.slice(0, 10), weekday: "desconocido" };
+    const iso = date.toISOString();
+    return {
+      year: date.getUTCFullYear(),
+      month: date.getUTCMonth() + 1,
+      day: date.getUTCDate(),
+      hour: date.getUTCHours(),
+      minute: date.getUTCMinutes(),
+      second: date.getUTCSeconds(),
+      ymd: iso.slice(0, 10),
+      hm: iso.slice(11, 16),
+    };
   }
+}
+
+function getTimezoneOffsetMinutes(date: Date, timezone: string): number {
+  const p = getLocalPartsInTimezone(date, timezone);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  const actualUtc = Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate(),
+    date.getUTCHours(),
+    date.getUTCMinutes(),
+    date.getUTCSeconds(),
+  );
+  return Math.round((asUtc - actualUtc) / 60000);
+}
+
+function formatOffsetString(offsetMinutes: number): string {
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMinutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${sign}${hh}:${mm}`;
+}
+
+function localDateTimeToUtcIso(dateYmd: string, timeHm: string, timezone: string): string | null {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateYmd.trim());
+  const tm = /^(\d{1,2}):(\d{2})$/.exec(timeHm.trim());
+  if (!dm || !tm) return null;
+  const year = Number(dm[1]);
+  const month = Number(dm[2]);
+  const day = Number(dm[3]);
+  const hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+
+  const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const off1 = getTimezoneOffsetMinutes(new Date(utcGuess), timezone);
+  const candidate1 = utcGuess - off1 * 60000;
+  const off2 = getTimezoneOffsetMinutes(new Date(candidate1), timezone);
+  const finalMs = utcGuess - off2 * 60000;
+  return new Date(finalMs).toISOString();
+}
+
+function addDaysYmd(baseYmd: string, deltaDays: number): string {
+  const [y, m, d] = baseYmd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatNowInTimezone(timezone: string): {
+  isoLocal: string;
+  offsetStr: string;
+  todayDate: string;
+  weekday: string;
+} {
+  const now = new Date();
+  const p = getLocalPartsInTimezone(now, timezone);
+  const offsetStr = formatOffsetString(getTimezoneOffsetMinutes(now, timezone));
+  let weekday = "hoy";
+  try {
+    weekday = new Intl.DateTimeFormat("es-ES", { timeZone: timezone, weekday: "long" }).format(now);
+  } catch {
+    // Ignore
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    isoLocal: `${p.ymd}T${p.hm}:${pad(p.second)}${offsetStr}`,
+    offsetStr,
+    todayDate: p.ymd,
+    weekday,
+  };
+}
+
+function buildNext10DaysReference(timezone: string): string[] {
+  const { todayDate } = formatNowInTimezone(timezone);
+  const out: string[] = [];
+  for (let i = 0; i <= 10; i += 1) {
+    const ymd = addDaysYmd(todayDate, i);
+    const noonIso = localDateTimeToUtcIso(ymd, "12:00", timezone) || `${ymd}T12:00:00Z`;
+    const wd = new Intl.DateTimeFormat("es-ES", { timeZone: timezone, weekday: "long" }).format(new Date(noonIso));
+    const tag = i === 0 ? "Hoy " : i === 1 ? "Mañana " : i === 2 ? "Pasado mañana " : "";
+    out.push(`${tag}${wd} = ${ymd}`);
+  }
+  return out;
+}
+
+function extractSpanishTimeFallback(
+  rawText: string,
+  timezone: string,
+): { dateYmd: string | null; timeHm: string | null } {
+  const lower = (rawText || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  let timeHm: string | null = null;
+
+  if (/\bmediodia\b/.test(lower)) {
+    timeHm = "12:00";
+  } else if (/\bmedianoche\b/.test(lower)) {
+    timeHm = "00:00";
+  } else {
+    const explicitColon = /\b(?:a\s+las?\s+|las?\s+|sobre\s+las?\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:h|hs|horas)?(?:\s+de\s+la\s+(manana|tarde|noche|madrugada))?/i.exec(lower);
+    const spokenMatch = /\b(?:a\s+las?\s+|sobre\s+las?\s+|a\s+la\s+)(\d{1,2})(?:\s+(y\s+media|y\s+cuarto|menos\s+cuarto))?(?:\s*(?:h|horas|en\s+punto))?(?:\s+de\s+la\s+(manana|tarde|noche|madrugada))?\b/i.exec(lower);
+
+    let hour: number | null = null;
+    let minute = 0;
+    let period: string | undefined;
+
+    if (explicitColon) {
+      hour = Number(explicitColon[1]);
+      minute = Number(explicitColon[2]);
+      period = explicitColon[3];
+    } else if (spokenMatch) {
+      hour = Number(spokenMatch[1]);
+      const frac = (spokenMatch[2] || "").replace(/\s+/g, " ");
+      period = spokenMatch[3];
+      if (frac === "y media") minute = 30;
+      else if (frac === "y cuarto") minute = 15;
+      else if (frac === "menos cuarto") {
+        hour = hour === 0 ? 23 : hour - 1;
+        minute = 45;
+      }
+    }
+
+    if (hour !== null && hour >= 0 && hour <= 23) {
+      if (period === "tarde" || period === "noche") {
+        if (hour >= 1 && hour <= 11) hour += 12;
+        else if (period === "noche" && hour === 12) hour = 0;
+      } else if (period === "madrugada" && hour === 12) {
+        hour = 0;
+      }
+      timeHm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    }
+  }
+
+  let dateYmd: string | null = null;
+  const { todayDate } = formatNowInTimezone(timezone);
+
+  if (/\bpasado\s+manana\b/.test(lower)) {
+    dateYmd = addDaysYmd(todayDate, 2);
+  } else if (/\bmanana\b/.test(lower) && !/\bde\s+la\s+manana\b/.test(lower)) {
+    dateYmd = addDaysYmd(todayDate, 1);
+  } else if (/\bhoy\b/.test(lower)) {
+    dateYmd = todayDate;
+  } else {
+    const weekdayMap: Record<string, number> = {
+      domingo: 0,
+      lunes: 1,
+      martes: 2,
+      miercoles: 3,
+      jueves: 4,
+      viernes: 5,
+      sabado: 6,
+    };
+    const wdMatch = /\b(?:el|este|proximo)\s+(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.exec(lower);
+    if (wdMatch) {
+      const targetDow = weekdayMap[wdMatch[1]];
+      for (let i = 1; i <= 7; i += 1) {
+        const candYmd = addDaysYmd(todayDate, i);
+        const noonIso = localDateTimeToUtcIso(candYmd, "12:00", timezone);
+        if (noonIso) {
+          const dow = new Date(noonIso).getUTCDay();
+          if (dow === targetDow) {
+            dateYmd = candYmd;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return { dateYmd, timeHm };
+}
+
+function resolveEventDateTime(params: {
+  dateLocal?: string;
+  timeLocal?: string;
+  isoInput?: string;
+  rawText: string;
+  timezone: string;
+  defaultHoursAhead?: number;
+}): string {
+  const { timezone, rawText } = params;
+  const nowParts = getLocalPartsInTimezone(new Date(), timezone);
+  const spanish = extractSpanishTimeFallback(rawText, timezone);
+
+  let dateYmd: string | null = null;
+  let timeHm: string | null = null;
+
+  if (params.dateLocal && /^\d{4}-\d{2}-\d{2}$/.test(params.dateLocal.trim())) {
+    dateYmd = params.dateLocal.trim();
+  }
+  if (params.timeLocal && /^([01]?\d|2[0-3]):[0-5]\d$/.test(params.timeLocal.trim())) {
+    const [h, m] = params.timeLocal.trim().split(":");
+    timeHm = `${h.padStart(2, "0")}:${m}`;
+  }
+
+  if ((!dateYmd || !timeHm) && params.isoInput) {
+    const raw = params.isoInput.trim();
+    const hasExplicitTz = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+    const naiveMatch = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(raw);
+    if (!hasExplicitTz && naiveMatch) {
+      if (!dateYmd) dateYmd = naiveMatch[1];
+      if (!timeHm) timeHm = naiveMatch[2];
+    } else if (hasExplicitTz && !Number.isNaN(Date.parse(raw))) {
+      const parsedLocal = getLocalPartsInTimezone(new Date(raw), timezone);
+      if (!dateYmd) dateYmd = parsedLocal.ymd;
+      if (!timeHm) timeHm = parsedLocal.hm;
+    }
+  }
+
+  if (spanish.dateYmd && (!dateYmd || (dateYmd === nowParts.ymd && spanish.dateYmd !== nowParts.ymd))) {
+    dateYmd = spanish.dateYmd;
+  }
+
+  if (spanish.timeHm) {
+    const looksLikeNowClock = timeHm === nowParts.hm;
+    if (!timeHm || looksLikeNowClock) {
+      timeHm = spanish.timeHm;
+    }
+  }
+
+  if (!dateYmd) {
+    if (timeHm) {
+      dateYmd = timeHm > nowParts.hm ? nowParts.ymd : addDaysYmd(nowParts.ymd, 1);
+    } else {
+      const future = new Date(Date.now() + (params.defaultHoursAhead ?? 24) * 3600 * 1000);
+      const fp = getLocalPartsInTimezone(future, timezone);
+      dateYmd = fp.ymd;
+      timeHm = fp.hm;
+    }
+  }
+
+  if (!timeHm) {
+    timeHm = "10:00";
+  }
+
+  return localDateTimeToUtcIso(dateYmd, timeHm, timezone) || new Date(Date.now() + 24 * 3600 * 1000).toISOString();
 }
 
 function formatPace(secPerKm: unknown): string {
@@ -244,6 +545,9 @@ async function callGeminiStructured<T>(params: {
   throw new Error(lastError);
 }
 
+// ============================================================================
+// GOOGLE CALENDAR WEBHOOK + SYNC BIDIRECCIONAL
+// ============================================================================
 async function callGoogleCalendarWebhook(
   payload: Record<string, unknown>,
 ): Promise<{ ok: boolean; eventId?: string; error?: string }> {
@@ -348,6 +652,28 @@ async function pullGoogleCalendarEvents(
     };
   } catch (err) {
     return { ok: false, events: [], error: formatError(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pingGoogleAppsScriptV2(): Promise<{ configured: boolean; v2_ready: boolean }> {
+  const webhookUrl = Deno.env.get("GOOGLE_CAL_WEBHOOK_URL")?.trim();
+  const webhookSecret = Deno.env.get("GOOGLE_CAL_WEBHOOK_SECRET")?.trim();
+  if (!webhookUrl || !webhookSecret) {
+    return { configured: false, v2_ready: false };
+  }
+  const url = new URL(webhookUrl);
+  url.searchParams.set("action", "ping");
+  url.searchParams.set("secret", webhookSecret);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url.toString(), { method: "GET", redirect: "follow", signal: controller.signal });
+    const parsed = JSON.parse(await res.text()) as { ok?: boolean; version?: number };
+    return { configured: true, v2_ready: Boolean(parsed?.ok && Number(parsed?.version) >= 2) };
+  } catch {
+    return { configured: true, v2_ready: false };
   } finally {
     clearTimeout(timer);
   }
@@ -479,6 +805,9 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
   };
 }
 
+// ============================================================================
+// CONTEXTO DE USUARIO Y ASISTENTE GEMINI
+// ============================================================================
 async function fetchUserContext(supabase: SupabaseClient, timezone: string): Promise<Record<string, unknown>> {
   const { todayDate } = formatNowInTimezone(timezone);
   const startWindowIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
@@ -518,7 +847,7 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .select("planned_date, session_type, description, target_distance_km, target_pace, status, ai_adaptation_reason")
       .gte("planned_date", todayDate)
       .order("planned_date", { ascending: true })
-      .limit(6),
+      .limit(9),
     supabase
       .from("deal_findings")
       .select("title, price_text, store, temperature, ai_verdict, url, found_at")
@@ -526,9 +855,14 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .limit(8),
   ]);
 
-  const allEvents = agendaRes.data ?? [];
-  const todayEvents = allEvents.filter((ev) => String(ev.event_date).slice(0, 10) === todayDate);
-  const upcomingEvents = allEvents.filter((ev) => String(ev.event_date).slice(0, 10) > todayDate);
+  const enrichEvent = (ev: Record<string, unknown>) => {
+    const p = getLocalPartsInTimezone(new Date(String(ev.event_date)), timezone);
+    return { ...ev, local_date: p.ymd, local_time: p.hm };
+  };
+
+  const allEvents = (agendaRes.data ?? []).map((e) => enrichEvent(e as Record<string, unknown>));
+  const todayEvents = allEvents.filter((ev) => ev.local_date === todayDate);
+  const upcomingEvents = allEvents.filter((ev) => String(ev.local_date) > todayDate);
 
   const recentRunsFormatted = (runsRes.data ?? []).map((r) => ({
     ...r,
@@ -576,18 +910,22 @@ const GEMINI_RESPONSE_SCHEMA = {
             type: "STRING",
             enum: [
               "agenda_event",
+              "update_agenda_event",
               "delete_agenda_event",
               "price_radar",
               "crypto_alert",
               "inbox_note",
               "complete_note",
               "running_rpe",
+              "log_run",
             ],
           },
-          event_id: { type: "STRING", description: "UUID del evento si pide borrar una cita existente." },
+          event_id: { type: "STRING", description: "UUID del evento si pide editar o borrar una cita existente." },
           note_id: { type: "STRING", description: "UUID de la nota si pide marcarla como hecha." },
           title: { type: "STRING" },
-          event_date: { type: "STRING", description: "ISO-8601 con offset o Z." },
+          date_local: { type: "STRING", description: "Fecha local exacta YYYY-MM-DD según la tabla de próximos 10 días." },
+          time_local: { type: "STRING", description: "Hora local exacta 24h HH:MM (ej. 17:30, 09:00). NUNCA uses la hora actual salvo que diga 'ahora'." },
+          event_date: { type: "STRING", description: "ISO-8601 con offset local (ej. 2026-12-05T17:30:00+01:00)." },
           duration_min: { type: "NUMBER" },
           notes: { type: "STRING" },
           product_name: { type: "STRING", description: "Producto o categoría para vigilar en Chollómetro." },
@@ -599,8 +937,14 @@ const GEMINI_RESPONSE_SCHEMA = {
           condition: { type: "STRING", enum: ["above", "below", "signal"] },
           threshold: { type: "NUMBER" },
           content: { type: "STRING" },
+          remind_date_local: { type: "STRING", description: "YYYY-MM-DD para recordatorio de nota." },
+          remind_time_local: { type: "STRING", description: "HH:MM 24h para recordatorio de nota." },
           remind_at: { type: "STRING" },
           rpe_notes: { type: "STRING" },
+          name: { type: "STRING", description: "Nombre de carrera para log_run." },
+          distance_km: { type: "NUMBER", description: "Distancia en km para log_run." },
+          duration_min_run: { type: "NUMBER", description: "Duración total en minutos para log_run." },
+          avg_hr: { type: "NUMBER", description: "Frecuencia cardíaca media opcional." },
         },
         required: ["type"],
       },
@@ -619,29 +963,36 @@ async function askGeminiAssistant(params: {
   geminiApiKey: string;
 }): Promise<{ result: GeminiResult; modelUsed: string }> {
   const { isoLocal, weekday } = formatNowInTimezone(params.timezone);
+  const calendarRef = buildNext10DaysReference(params.timezone);
 
   const systemPrompt = [
     "Eres el Gemelo Digital de Miguel. Respondes SIEMPRE en español, con inteligencia, precisión y MÁXIMA CONCISIÓN.",
-    `Fecha y hora actual: ${isoLocal} (${weekday}), zona: ${params.timezone}.`,
+    `Fecha y hora actual exacta del usuario: ${isoLocal} (${weekday}), zona horaria: ${params.timezone}.`,
+    `Calendario de referencia exacto:\n${calendarRef.join(" | ")}`,
     "Contexto real de Miguel (JSON):",
     JSON.stringify(params.contextData),
     "",
     "Estilo obligatorio:",
-    "- Ve directo al grano: 2 a 4 frases cortas o bullets limpios. Nada de relleno ('¡Claro!', 'Por supuesto', 'Con gusto', 'Como tu asistente').",
-    "- Si falta un dato clave o hay ambigüedad real, resuelve lo razonable y dilo en 1 línea.",
-    "- Entiende referencias implícitas del historial ('bórralo', 'ponlo a las 6', '¿y para el domingo?').",
-    "- Para running: usa siempre los datos reales de Miguel (San Silvestre Vallecana 31 dic, Sub 45 / 4:30-4:32/km, 2 días/sem Martes+Domingo, zonas Z2/Z3/Z4/10K y regla de pádel).",
+    "- Ve directo al grano: 2 a 4 frases cortas o bullets limpios. Cero relleno ('¡Claro!', 'Por supuesto', 'Con gusto').",
+    "- Entiende referencias implícitas del historial ('cámbialo a las 7', 'bórralo', '¿y el domingo?').",
+    "- Para running: usa los datos reales de Miguel (San Silvestre Vallecana 31 dic, Sub 45 / 4:30-4:32/km, 2 días/sem Martes+Domingo, zonas Z2/Z3/Z4/10K y regla de pádel).",
+    "",
+    "REGLA CRÍTICA DE FECHAS Y HORAS:",
+    "- Cuando crees o modifiques un evento ('agenda_event', 'update_agenda_event') o recordatorio ('inbox_note'):",
+    "  RELLENA SIEMPRE `date_local` ('YYYY-MM-DD') y `time_local` ('HH:MM' en formato 24h, ej. '18:30', '09:00'), además de `event_date` con el offset correcto.",
+    "  NUNCA pongas la hora actual del reloj si el usuario indicó otra hora ('a las 5 de la tarde' = '17:00', 'a las 10' = '10:00'). Si no dice hora en una cita, usa '10:00'.",
     "",
     "Reglas de 'actions':",
-    "- Solo crea acciones si el usuario pide guardar, agendar, borrar cita, completar nota, vigilar un chollo/categoría, crear alerta crypto o registrar sensaciones de entreno.",
-    "- 'agenda_event': citas con fecha/hora concreta (ISO-8601 con offset correcto según Europe/Madrid). Se sincroniza automáticamente con Google Calendar.",
-    "- 'delete_agenda_event': usa el 'id' exacto de today_events / upcoming_14d_events si pide cancelar/borrar una cita.",
-    "- 'inbox_note': notas, tareas o compras sin hora de calendario (incluye remind_at ISO si pide recordatorio).",
+    "- 'agenda_event': citas con fecha/hora concreta (se guarda en Supabase y Google Calendar). Confirma fecha y hora exactas en 'reply'.",
+    "- 'update_agenda_event': usa el 'id' exacto de today_events/upcoming_14d_events si pide mover, renombrar o cambiar hora de una cita existente.",
+    "- 'delete_agenda_event': usa el 'id' exacto si pide cancelar/borrar una cita.",
+    "- 'inbox_note': notas, compras o recordatorios sin evento de calendario (rellena remind_date_local y remind_time_local si pide aviso a una hora).",
     "- 'complete_note': usa el 'id' exacto de pending_notes si dice que ya hizo una tarea.",
-    "- 'price_radar': producto o categoría a rastrear estilo Chollómetro (NO requiere URL; target_price es opcional).",
+    "- 'price_radar': producto o categoría a vigilar estilo Chollómetro (sin URL; target_price es opcional).",
     "- 'crypto_alert': símbolo (BTC, ETH...), condition ('above', 'below', 'signal') y threshold.",
     "- 'running_rpe': sensaciones/fatiga tras un entreno.",
-    "- Si es consulta o conversación, devuelve actions: [].",
+    "- 'log_run': registrar una carrera que Miguel acaba de correr (ej. 'hoy he corrido 10 km en 47 minutos a 158 ppm').",
+    "- Si es solo una pregunta o conversación, devuelve actions: [].",
   ].join("\n");
 
   const contents: Array<Record<string, unknown>> = [];
@@ -672,7 +1023,7 @@ async function askGeminiAssistant(params: {
     systemPrompt,
     contents,
     schema: GEMINI_RESPONSE_SCHEMA,
-    temperature: 0.25,
+    temperature: 0.2,
     timeoutMs: 22000,
   });
 
@@ -705,8 +1056,7 @@ async function generateDailyBriefing(
   const prompt = [
     `Hoy es ${weekday} ${todayDate} (${isoLocal}, ${timezone}).`,
     "Genera el briefing matutino de Miguel en español: conciso, accionable y sin paja.",
-    "Resume: 1) citas de hoy, 2) notas/recordatorios pendientes urgentes, 3) entreno de hoy o próximo entreno del plan San Silvestre Sub 45, 4) chollos o alertas activas si hay algo relevante.",
-    "Si hoy no hay citas ni entreno, dilo claro y enfócate en el siguiente hito cercano.",
+    "Resume: 1) citas de hoy con su hora local exacta, 2) notas/recordatorios pendientes, 3) entreno de hoy o próximo entreno del plan San Silvestre Sub 45, 4) chollos o alertas activas relevantes.",
     JSON.stringify(context),
   ].join("\n");
 
@@ -747,6 +1097,9 @@ async function generateDailyBriefing(
   };
 }
 
+// ============================================================================
+// CHOLLÓMETRO RSS SCANNER + PRE-BOOST + BÚSQUEDA POR CATEGORÍA/PRODUCTO
+// ============================================================================
 function decodeXmlEntities(str: string): string {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -788,7 +1141,7 @@ function parseChollometroRss(xml: string): ChollometroDeal[] {
   for (const rawItem of itemMatches) {
     const rawTitle = extractTag(rawItem, "title");
     const link = extractTag(rawItem, "link");
-    const guid = extractTag(rawItem, "guid") || link;
+    const guid = (extractTag(rawItem, "guid") || link).trim();
     if (!rawTitle || !link) continue;
 
     let temp = 0;
@@ -853,7 +1206,7 @@ async function fetchChollometroFeeds(categories: string[]): Promise<ChollometroD
       try {
         const res = await fetch(url, {
           headers: {
-            "User-Agent": "Mozilla/5.0 (compatible; GemeloDigital/2.0)",
+            "User-Agent": "Mozilla/5.0 (compatible; GemeloDigital/2.1)",
             Accept: "application/rss+xml, application/xml, text/xml",
           },
         });
@@ -904,6 +1257,43 @@ function parseWatchMetadata(row: Record<string, unknown>): {
   };
 }
 
+function selectRelevantDealPool(
+  rawDeals: ChollometroDeal[],
+  watches: Array<{ query: string }>,
+  limit = 95,
+): Array<{ idx: number; deal: ChollometroDeal }> {
+  const tokens = new Set<string>();
+  for (const w of watches) {
+    for (const t of w.query.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/)) {
+      if (t.length >= 3) tokens.add(t);
+    }
+  }
+
+  const chosenIndices = new Set<number>();
+  if (tokens.size > 0) {
+    rawDeals.forEach((d, idx) => {
+      const hay = `${d.title} ${d.category || ""} ${d.store || ""}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      for (const tok of tokens) {
+        if (hay.includes(tok)) {
+          chosenIndices.add(idx);
+          break;
+        }
+      }
+    });
+  }
+
+  for (let i = 0; i < rawDeals.length && chosenIndices.size < limit; i += 1) {
+    chosenIndices.add(i);
+  }
+
+  return Array.from(chosenIndices)
+    .slice(0, limit)
+    .map((idx) => ({ idx, deal: rawDeals[idx] }));
+}
+
 async function scanDealsWithChollometro(params: {
   supabase: SupabaseClient;
   geminiApiKey: string;
@@ -911,10 +1301,20 @@ async function scanDealsWithChollometro(params: {
   category?: string;
   max_price?: number | null;
   min_temp?: number;
+  browse_hot?: boolean;
 }): Promise<Record<string, unknown>> {
   let watches: Array<{ id: string; query: string; category: string; max_price: number | null; min_temp: number }> = [];
 
-  if (params.query && params.query.trim()) {
+  if (params.browse_hot) {
+    const cat = (params.category || "todas").trim();
+    watches = [{
+      id: "browse",
+      query: cat === "todas" ? "Top chollos más calientes hoy en España" : `Mejores chollos de ${cat}`,
+      category: cat,
+      max_price: null,
+      min_temp: 80,
+    }];
+  } else if (params.query && params.query.trim()) {
     watches = [{
       id: "instant",
       query: params.query.trim(),
@@ -937,21 +1337,22 @@ async function scanDealsWithChollometro(params: {
       ok: true,
       scanned_total: 0,
       deals: [],
-      tips: ["Añade un producto o categoría para que rastree chollos reales en Chollómetro."],
+      tips: ["Añade un producto o categoría para rastrear, o toca cualquier categoría de arriba para ver los chollos calientes de hoy."],
     };
   }
 
   const categoriesToFetch = watches.map((w) => w.category).filter((c) => c && c !== "todas");
   const rawDeals = await fetchChollometroFeeds(categoriesToFetch);
+  const pooled = selectRelevantDealPool(rawDeals, params.browse_hot ? [] : watches, 95);
 
-  const compactPool = rawDeals.slice(0, 90).map((d, idx) => ({
+  const compactPool = pooled.map(({ idx, deal }) => ({
     idx,
-    title: d.title,
-    price: d.price_text || (d.price ? `${d.price}€` : null),
-    price_num: d.price,
-    store: d.store,
-    category: d.category,
-    temp: d.temperature,
+    title: deal.title,
+    price: deal.price_text || (deal.price ? `${deal.price}€` : null),
+    price_num: deal.price,
+    store: deal.store,
+    category: deal.category,
+    temp: deal.temperature,
   }));
 
   const schema = {
@@ -967,7 +1368,7 @@ async function scanDealsWithChollometro(params: {
             is_hot: { type: "BOOLEAN" },
             ai_verdict: {
               type: "STRING",
-              description: "Veredicto estilo Chollómetro en 1 frase corta (ej. 'Chollazo histórico para 10K · -35% habitual').",
+              description: "Veredicto estilo Chollómetro en 1 frase corta (ej. 'Chollazo histórico · -35% habitual').",
             },
           },
           required: ["idx", "watch_id", "is_hot", "ai_verdict"],
@@ -982,22 +1383,28 @@ async function scanDealsWithChollometro(params: {
     required: ["matches", "tips"],
   };
 
-  const prompt = [
-    "Eres un experto analista de Chollómetro España.",
-    "Empareja los productos/categorías vigilados por Miguel con las ofertas reales actuales del feed RSS.",
-    "Reglas:",
-    "- Solo devuelve coincidencias REALES y relevantes (sin inventar, sin forzar productos no relacionados).",
-    "- Respeta max_price si se indica (si la oferta supera claramente max_price, descártala).",
-    "- Respeta min_temp cuando sea posible (para búsquedas instantáneas puedes incluir ofertas >= 50° si son buenas).",
-    "- Marca is_hot=true si la temperatura >= 150° o es claramente un preciazo.",
-    "- Máximo 12 matches ordenados por relevancia y temperatura.",
-    "",
-    "Búsquedas/Vigilancias:",
-    JSON.stringify(watches),
-    "",
-    "Feed Chollómetro actual:",
-    JSON.stringify(compactPool),
-  ].join("\n");
+  const prompt = params.browse_hot
+    ? [
+        "Eres un experto editor de Chollómetro España.",
+        `Selecciona los 10 mejores chollos reales de la lista (${watches[0].query}) priorizando mayor temperatura y relación calidad/precio.`,
+        "Para cada uno escribe un ai_verdict corto estilo Chollómetro (1 frase). Marca is_hot=true si temp >= 150.",
+        JSON.stringify(compactPool),
+      ].join("\n")
+    : [
+        "Eres un experto analista de Chollómetro España.",
+        "Empareja los productos/categorías buscados por Miguel con las ofertas reales actuales del feed RSS.",
+        "Reglas:",
+        "- Solo devuelve coincidencias REALES y relevantes (sin inventar, sin forzar productos no relacionados).",
+        "- Respeta max_price si se indica.",
+        "- Marca is_hot=true si la temperatura >= 150° o es claramente un preciazo.",
+        "- Máximo 12 matches ordenados por relevancia y temperatura.",
+        "",
+        "Búsquedas/Vigilancias:",
+        JSON.stringify(watches),
+        "",
+        "Feed Chollómetro actual:",
+        JSON.stringify(compactPool),
+      ].join("\n");
 
   const { data: aiResult, modelUsed } = await callGeminiStructured<{
     matches: Array<{ idx: number; watch_id: string; is_hot: boolean; ai_verdict: string }>;
@@ -1020,8 +1427,9 @@ async function scanDealsWithChollometro(params: {
     const watch = watches.find((w) => w.id === m.watch_id) || watches[0];
     if (watch.max_price && deal.price && deal.price > watch.max_price) continue;
 
+    const isPersistedWatch = watch.id !== "instant" && watch.id !== "browse";
     const record = {
-      radar_id: watch.id !== "instant" ? watch.id : null,
+      radar_id: isPersistedWatch ? watch.id : null,
       external_guid: deal.guid,
       title: deal.title,
       price: deal.price,
@@ -1039,13 +1447,11 @@ async function scanDealsWithChollometro(params: {
 
     matchedDeals.push(record);
 
-    if (watch.id !== "instant") {
+    if (isPersistedWatch) {
       try {
-        await params.supabase
-          .from("deal_findings")
-          .upsert(record, { onConflict: "external_guid" });
+        await params.supabase.from("deal_findings").upsert(record, { onConflict: "external_guid" });
       } catch {
-        // Ignorar si migration_v2.sql aún no se ha aplicado
+        // Ignorar si migration_v2.sql no está aplicada
       }
       await params.supabase
         .from("price_radar")
@@ -1058,11 +1464,8 @@ async function scanDealsWithChollometro(params: {
   }
 
   for (const w of watches) {
-    if (w.id !== "instant") {
-      await params.supabase
-        .from("price_radar")
-        .update({ last_checked_at: nowIso })
-        .eq("id", w.id);
+    if (w.id !== "instant" && w.id !== "browse") {
+      await params.supabase.from("price_radar").update({ last_checked_at: nowIso }).eq("id", w.id);
     }
   }
 
@@ -1075,6 +1478,63 @@ async function scanDealsWithChollometro(params: {
   };
 }
 
+// ============================================================================
+// CRYPTO LIVE QUOTES (BINANCE + COINGECKO FALLBACK)
+// ============================================================================
+async function fetchLiveCryptoPrices(symbols: string[]): Promise<Record<string, {
+  price: number;
+  change_24h: number;
+  source: string;
+}>> {
+  const unique = Array.from(
+    new Set(symbols.map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")).filter(Boolean)),
+  ).slice(0, 15);
+
+  const out: Record<string, { price: number; change_24h: number; source: string }> = {};
+  await Promise.all(
+    unique.map(async (sym) => {
+      try {
+        const res = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${encodeURIComponent(sym)}USDT`);
+        if (res.ok) {
+          const d = await res.json();
+          const price = Number(d.lastPrice);
+          const change = Number(d.priceChangePercent);
+          if (Number.isFinite(price) && price > 0) {
+            out[sym] = { price, change_24h: Number.isFinite(change) ? change : 0, source: "Binance" };
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+      const cgId = COINGECKO_IDS[sym];
+      if (!cgId) return;
+      try {
+        const res = await fetch(
+          `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgId)}&vs_currencies=usd&include_24hr_change=true`,
+        );
+        if (res.ok) {
+          const d = await res.json();
+          const entry = d?.[cgId];
+          if (entry?.usd) {
+            out[sym] = {
+              price: Number(entry.usd),
+              change_24h: Number(entry.usd_24h_change || 0),
+              source: "CoinGecko",
+            };
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }),
+  );
+  return out;
+}
+
+// ============================================================================
+// CRUD AGENDA & RADAR
+// ============================================================================
 async function createAgendaEventWithCalendar(
   supabase: SupabaseClient,
   input: { title: string; event_date: string; notes?: string | null; duration_min?: number },
@@ -1115,6 +1575,82 @@ async function createAgendaEventWithCalendar(
   };
 }
 
+async function updateAgendaEventWithCalendar(
+  supabase: SupabaseClient,
+  input: {
+    event_id: string;
+    title?: string;
+    event_date?: string;
+    notes?: string | null;
+    duration_min?: number;
+  },
+): Promise<{ record: Record<string, unknown>; google_synced: boolean; google_error?: string }> {
+  const { data: existing, error: fetchErr } = await supabase
+    .from("agenda_events")
+    .select("*")
+    .eq("id", input.event_id)
+    .maybeSingle();
+  if (fetchErr) throw fetchErr;
+  if (!existing) throw new Error("Evento no encontrado.");
+
+  const nextTitle = input.title?.trim() || existing.title;
+  const nextStart = input.event_date && !Number.isNaN(Date.parse(input.event_date))
+    ? new Date(input.event_date)
+    : new Date(existing.event_date);
+  const durationMin = Number.isFinite(Number(input.duration_min)) && Number(input.duration_min) > 0
+    ? Number(input.duration_min)
+    : 60;
+  const nextEnd = new Date(nextStart.getTime() + durationMin * 60 * 1000);
+  const nextNotes = input.notes !== undefined ? input.notes : existing.notes;
+
+  let googleSynced = Boolean(existing.synced_google_cal);
+  let googleEventId = existing.google_event_id as string | null;
+  let googleError: string | undefined;
+
+  if (googleEventId) {
+    const calRes = await callGoogleCalendarWebhook({
+      action: "update",
+      eventId: googleEventId,
+      title: nextTitle,
+      startIso: nextStart.toISOString(),
+      endIso: nextEnd.toISOString(),
+      description: nextNotes || "",
+    });
+    googleSynced = calRes.ok;
+    googleError = calRes.error;
+  } else {
+    const calRes = await callGoogleCalendarWebhook({
+      action: "create",
+      title: nextTitle,
+      startIso: nextStart.toISOString(),
+      endIso: nextEnd.toISOString(),
+      description: nextNotes || "",
+    });
+    if (calRes.ok && calRes.eventId) {
+      googleSynced = true;
+      googleEventId = calRes.eventId;
+    } else {
+      googleError = calRes.error;
+    }
+  }
+
+  const { data: updated, error: updErr } = await supabase
+    .from("agenda_events")
+    .update({
+      title: nextTitle,
+      event_date: nextStart.toISOString(),
+      notes: nextNotes || null,
+      synced_google_cal: googleSynced,
+      google_event_id: googleEventId,
+    })
+    .eq("id", input.event_id)
+    .select("*")
+    .single();
+  if (updErr) throw updErr;
+
+  return { record: updated, google_synced: googleSynced, google_error: googleError };
+}
+
 async function insertPriceRadarCompat(
   supabase: SupabaseClient,
   input: { product_name: string; category?: string; target_price?: number | null; min_temp?: number; url?: string },
@@ -1139,12 +1675,7 @@ async function insertPriceRadarCompat(
     active: true,
   };
 
-  const { data, error } = await supabase
-    .from("price_radar")
-    .insert(fullPayload)
-    .select("*")
-    .single();
-
+  const { data, error } = await supabase.from("price_radar").insert(fullPayload).select("*").single();
   if (!error) return data as Record<string, unknown>;
   if (!isMissingSchemaError(error)) throw error;
 
@@ -1163,6 +1694,9 @@ async function insertPriceRadarCompat(
   return compatData as Record<string, unknown>;
 }
 
+// ============================================================================
+// HTTP ENTRYPOINT
+// ============================================================================
 Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -1204,6 +1738,20 @@ Deno.serve(async (req: Request): Promise<Response> => {
     ? body.timezone.trim()
     : "Europe/Madrid";
 
+  if (mode === "health") {
+    const [gcal, dealsCheck] = await Promise.all([
+      pingGoogleAppsScriptV2(),
+      supabase.from("deal_findings").select("id").limit(1),
+    ]);
+    return jsonResponse({
+      ok: true,
+      has_google_cal_webhook: gcal.configured,
+      google_cal_v2: gcal.v2_ready,
+      has_deal_findings_table: !dealsCheck.error,
+      models: GEMINI_MODELS,
+    });
+  }
+
   if (mode === "sync_calendar") {
     try {
       const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -1218,6 +1766,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
         event_date: eventDate,
         notes,
         duration_min: durationMin,
+      });
+      return jsonResponse({ ok: true, ...result });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "update_calendar") {
+    try {
+      const eventId = typeof body.event_id === "string" ? body.event_id.trim() : "";
+      if (!eventId) {
+        return jsonResponse({ ok: false, error: "event_id es obligatorio." }, 400);
+      }
+      const result = await updateAgendaEventWithCalendar(supabase, {
+        event_id: eventId,
+        title: typeof body.title === "string" ? body.title : undefined,
+        event_date: typeof body.event_date === "string" ? body.event_date : undefined,
+        notes: body.notes !== undefined ? (typeof body.notes === "string" ? body.notes.trim() || null : null) : undefined,
+        duration_min: typeof body.duration_min === "number" ? body.duration_min : 60,
       });
       return jsonResponse({ ok: true, ...result });
     } catch (err) {
@@ -1281,6 +1848,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         category: typeof body.category === "string" ? body.category : undefined,
         max_price: typeof body.max_price === "number" ? body.max_price : null,
         min_temp: typeof body.min_temp === "number" ? body.min_temp : undefined,
+        browse_hot: Boolean(body.browse_hot),
       });
       return jsonResponse(scanRes);
     } catch (err) {
@@ -1301,6 +1869,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
         min_temp: typeof body.min_temp === "number" ? body.min_temp : 100,
       });
       return jsonResponse({ ok: true, record });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "crypto_prices") {
+    try {
+      const symbols = Array.isArray(body.symbols) ? body.symbols.map(String) : [];
+      const quotes = await fetchLiveCryptoPrices(symbols);
+      return jsonResponse({ ok: true, quotes });
     } catch (err) {
       return jsonResponse({ ok: false, error: formatError(err) }, 500);
     }
@@ -1335,6 +1913,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: `Error analizando con Gemini: ${formatError(err)}` }, 502);
   }
 
+  const effectiveRawText = classified.transcript || text;
   const executed: Array<Record<string, unknown>> = [];
   const errors: Array<Record<string, unknown>> = [];
 
@@ -1342,16 +1921,48 @@ Deno.serve(async (req: Request): Promise<Response> => {
     classified.actions.map(async (action) => {
       try {
         if (action.type === "agenda_event") {
-          const title = (action.title ?? "").trim() || text.slice(0, 80) || "Evento";
-          const eventDate = action.event_date || new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+          const title = (action.title ?? "").trim() || effectiveRawText.slice(0, 80) || "Evento";
+          const resolvedIso = resolveEventDateTime({
+            dateLocal: action.date_local,
+            timeLocal: action.time_local,
+            isoInput: action.event_date,
+            rawText: effectiveRawText,
+            timezone,
+          });
           const result = await createAgendaEventWithCalendar(supabase, {
             title,
-            event_date: eventDate,
+            event_date: resolvedIso,
             notes: action.notes?.trim() || null,
             duration_min: action.duration_min,
           });
           executed.push({
             type: "agenda_event",
+            table: "agenda_events",
+            google_synced: result.google_synced,
+            record: result.record,
+          });
+        } else if (action.type === "update_agenda_event") {
+          const eventId = (action.event_id ?? "").trim();
+          if (!eventId) throw new Error("Falta event_id para actualizar cita.");
+          const hasTimeUpdate = Boolean(action.date_local || action.time_local || action.event_date);
+          const resolvedIso = hasTimeUpdate
+            ? resolveEventDateTime({
+                dateLocal: action.date_local,
+                timeLocal: action.time_local,
+                isoInput: action.event_date,
+                rawText: effectiveRawText,
+                timezone,
+              })
+            : undefined;
+          const result = await updateAgendaEventWithCalendar(supabase, {
+            event_id: eventId,
+            title: action.title,
+            event_date: resolvedIso,
+            notes: action.notes !== undefined ? action.notes?.trim() || null : undefined,
+            duration_min: action.duration_min,
+          });
+          executed.push({
+            type: "update_agenda_event",
             table: "agenda_events",
             google_synced: result.google_synced,
             record: result.record,
@@ -1402,10 +2013,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
           if (error) throw error;
           executed.push({ type: "crypto_alert", table: "crypto_alerts", record: data });
         } else if (action.type === "inbox_note") {
-          const content = (action.content ?? "").trim() || classified.transcript || text;
+          const content = (action.content ?? "").trim() || effectiveRawText;
           const category = (action.category ?? "general").trim().toLowerCase() || "general";
-          const remindAt = action.remind_at && !Number.isNaN(Date.parse(action.remind_at))
-            ? new Date(action.remind_at).toISOString()
+          const hasRemind = Boolean(action.remind_date_local || action.remind_time_local || action.remind_at);
+          const remindAt = hasRemind
+            ? resolveEventDateTime({
+                dateLocal: action.remind_date_local,
+                timeLocal: action.remind_time_local,
+                isoInput: action.remind_at,
+                rawText: effectiveRawText,
+                timezone,
+              })
             : null;
           const { data, error } = await supabase
             .from("inbox_notes")
@@ -1426,7 +2044,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           if (error) throw error;
           executed.push({ type: "complete_note", table: "inbox_notes", record: data });
         } else if (action.type === "running_rpe") {
-          const rpeText = (action.rpe_notes ?? "").trim() || classified.transcript || text;
+          const rpeText = (action.rpe_notes ?? "").trim() || effectiveRawText;
           const { data: latestRun, error: fetchError } = await supabase
             .from("running_activities")
             .select("id, name, activity_date, rpe_notes")
@@ -1454,6 +2072,44 @@ Deno.serve(async (req: Request): Promise<Response> => {
             if (fallbackError) throw fallbackError;
             executed.push({ type: "running_rpe", table: "inbox_notes", fallback: true, record: fallbackNote });
           }
+        } else if (action.type === "log_run") {
+          const distanceKm = Number(action.distance_km);
+          const durationMin = Number(action.duration_min_run || action.duration_min);
+          if (!Number.isFinite(distanceKm) || distanceKm <= 0 || !Number.isFinite(durationMin) || durationMin <= 0) {
+            throw new Error("Falta distancia o duración válida para registrar carrera.");
+          }
+          const runDateYmd = action.date_local && /^\d{4}-\d{2}-\d{2}$/.test(action.date_local)
+            ? action.date_local
+            : formatNowInTimezone(timezone).todayDate;
+          const actIso = localDateTimeToUtcIso(runDateYmd, "19:00", timezone) || new Date().toISOString();
+          const movingTimeSec = Math.round(durationMin * 60);
+          const avgPaceSecKm = Number((movingTimeSec / distanceKm).toFixed(2));
+          const extId = `chat_${runDateYmd}_${Math.round(distanceKm * 100)}_${movingTimeSec}`;
+          const { data: savedRun, error: runErr } = await supabase
+            .from("running_activities")
+            .upsert(
+              {
+                external_id: extId,
+                source: "manual",
+                name: (action.name ?? "").trim() || "Carrera registrada por chat",
+                activity_date: actIso,
+                distance_km: Number(distanceKm.toFixed(3)),
+                moving_time_sec: movingTimeSec,
+                avg_pace_sec_km: avgPaceSecKm,
+                avg_hr: action.avg_hr ? Number(action.avg_hr) : null,
+                rpe_notes: action.rpe_notes?.trim() || null,
+              },
+              { onConflict: "external_id" },
+            )
+            .select("id, name, distance_km, avg_pace_sec_km")
+            .single();
+          if (runErr) throw runErr;
+          await supabase
+            .from("training_plan")
+            .update({ status: "completed" })
+            .eq("planned_date", runDateYmd)
+            .in("status", ["planned", "adapted"]);
+          executed.push({ type: "log_run", table: "running_activities", record: savedRun });
         }
       } catch (err) {
         errors.push({ action, error: formatError(err) });

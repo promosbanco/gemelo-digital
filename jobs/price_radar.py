@@ -187,17 +187,38 @@ def check_prices() -> int:
         except Exception:
             deal_findings_available = False
 
+        tokens: set[str] = set()
+        for w in watches:
+            for tok in re.split(r"\s+", w["query"].lower()):
+                if len(tok) >= 3:
+                    tokens.add(tok)
+
+        chosen_indices: list[int] = []
+        seen_idx: set[int] = set()
+        if tokens:
+            for idx, d in enumerate(raw_deals):
+                hay = f"{d['title']} {d.get('category') or ''} {d.get('store') or ''}".lower()
+                if any(tok in hay for tok in tokens):
+                    chosen_indices.append(idx)
+                    seen_idx.add(idx)
+        for idx in range(len(raw_deals)):
+            if len(chosen_indices) >= 95:
+                break
+            if idx not in seen_idx:
+                chosen_indices.append(idx)
+                seen_idx.add(idx)
+
         compact_pool = [
             {
                 "idx": idx,
-                "title": d["title"],
-                "price": d["price_text"] or (f"{d['price']}€" if d["price"] else None),
-                "price_num": d["price"],
-                "store": d["store"],
-                "category": d["category"],
-                "temp": d["temperature"],
+                "title": raw_deals[idx]["title"],
+                "price": raw_deals[idx]["price_text"] or (f"{raw_deals[idx]['price']}€" if raw_deals[idx]["price"] else None),
+                "price_num": raw_deals[idx]["price"],
+                "store": raw_deals[idx]["store"],
+                "category": raw_deals[idx]["category"],
+                "temp": raw_deals[idx]["temperature"],
             }
-            for idx, d in enumerate(raw_deals[:90])
+            for idx in chosen_indices[:95]
         ]
 
         schema = {

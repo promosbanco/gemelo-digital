@@ -1,5 +1,7 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+const EDGE_VERSION = "v2.1";
+
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-apple-health-secret",
@@ -32,14 +34,33 @@ const MIGUEL_SAN_SILVESTRE_PROFILE = {
   ],
 };
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify({ version: EDGE_VERSION, ...body }), {
     status,
     headers: {
       ...corsHeaders,
       "Content-Type": "application/json; charset=utf-8",
     },
   });
+}
+
+function getMadridTodayAndDaysToRace(): { todayStr: string; daysToRace: number } {
+  const now = new Date();
+  let todayStr = now.toISOString().slice(0, 10);
+  try {
+    todayStr = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Madrid",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+  } catch {
+    // Fallback
+  }
+  const todayMs = Date.parse(`${todayStr}T00:00:00+01:00`);
+  const raceMs = Date.parse("2026-12-31T00:00:00+01:00");
+  const daysToRace = Math.max(0, Math.round((raceMs - todayMs) / (24 * 3600 * 1000)));
+  return { todayStr, daysToRace };
 }
 
 function formatError(err: unknown): string {
@@ -92,6 +113,11 @@ const COACH_RESPONSE_SCHEMA = {
         target_pace: { type: "STRING" },
         key_focus: { type: "STRING" },
         adaptation_reason: { type: "STRING" },
+        race_readiness_note: {
+          type: "STRING",
+          description: "1 línea concisa estimando cómo llega Miguel al objetivo Sub 45 según sus últimas carreras y los días que quedan al 31 dic.",
+        },
+        days_to_race: { type: "NUMBER" },
       },
       required: [
         "planned_date",
@@ -103,6 +129,7 @@ const COACH_RESPONSE_SCHEMA = {
         "target_pace",
         "key_focus",
         "adaptation_reason",
+        "race_readiness_note",
       ],
     },
     adjustments: {
@@ -132,11 +159,12 @@ async function adaptTrainingPlanWithGemini(
 ): Promise<{
   coach_summary: string;
   adapted_count: number;
+  days_to_race: number;
   next_workout: Record<string, unknown> | null;
   model_used?: string;
 }> {
   const fourWeeksAgo = new Date(Date.now() - 28 * 24 * 3600 * 1000).toISOString();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const { todayStr, daysToRace } = getMadridTodayAndDaysToRace();
 
   const [actRes, planRes] = await Promise.all([
     supabase
@@ -168,6 +196,7 @@ async function adaptTrainingPlanWithGemini(
     return {
       coach_summary: "No hay sesiones futuras activas en el plan para adaptar.",
       adapted_count: 0,
+      days_to_race: daysToRace,
       next_workout: null,
     };
   }
@@ -176,14 +205,19 @@ async function adaptTrainingPlanWithGemini(
     "Eres el entrenador personal de running de Miguel.",
     "Conoces perfectamente su objetivo: San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km),",
     "su estructura fija de 2 días/semana (Martes calidad + Domingo tirada larga), sus zonas exactas (Z2 5:30-5:50, Z3 4:55-5:10, Z4 4:38-4:45, 10K 4:30-4:36)",
-    "y sus reglas (pádel -> recortar 2-3 km tirada larga del domingo; semáforo de molestias Verde/Ámbar/Rojo).",
+    "y sus reglas obligatorias:",
+    "- Pádel reciente o en semana de carga -> recortar 2–3 km la tirada larga del domingo.",
+    "- Semáforo molestias: Verde (<=3/10, cede al calentar) -> bajar 15-20% volumen y pasar a Z2; Ámbar (4-5/10, empeora) -> cambiar por bici/elíptica; Rojo (dolor punzante/cojera) -> parar.",
+    "- Lluvia o viento fuerte -> priorizar esfuerzo percibido (RPE) sobre el ritmo exacto del reloj.",
+    "- Semana de solo 1 día -> priorizar el martes (estímulo de umbral / ritmo 10K).",
     "Analiza sus carreras previas de las últimas 4 semanas + cualquier novedad que indique Miguel hoy,",
-    "adapta las próximas sesiones si hace falta (o mantén la progresión si va bien) y devuelve las pautas concretas de su SIGUIENTE entrenamiento (calentamiento, bloque principal, enfriamiento, ritmos y foco clave).",
+    "adapta las próximas sesiones si hace falta (o mantén la progresión si va bien) y devuelve las pautas concretas de su SIGUIENTE entrenamiento (calentamiento, bloque principal, enfriamiento, ritmos, foco clave y race_readiness_note).",
     "Usa únicamente los UUID exactos de 'plan_id' proporcionados. Sé conciso, práctico y técnico.",
   ].join(" ");
 
   const userContext = {
     today: todayStr,
+    days_to_race: daysToRace,
     athlete_profile: MIGUEL_SAN_SILVESTRE_PROFILE,
     user_feedback_today: userContextNotes.trim() || "Sin novedades adicionales.",
     recent_4_weeks_activities: recentActivities,
@@ -278,10 +312,15 @@ async function adaptTrainingPlanWithGemini(
     adaptedCount += 1;
   }
 
+  const nextWorkoutOut = advice.next_workout
+    ? { ...advice.next_workout, days_to_race: advice.next_workout.days_to_race ?? daysToRace }
+    : null;
+
   return {
     coach_summary: advice.coach_summary || `Plan revisado: ${adaptedCount} sesiones adaptadas.`,
     adapted_count: adaptedCount,
-    next_workout: advice.next_workout || null,
+    days_to_race: daysToRace,
+    next_workout: nextWorkoutOut,
     model_used: modelUsed,
   };
 }

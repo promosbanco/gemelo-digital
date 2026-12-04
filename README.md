@@ -71,11 +71,11 @@ Para que `jobs/strava_coach.py` descargue tus carreras del Apple Watch sincroniz
    ```bash
    supabase secrets set GEMINI_API_KEY=tu_gemini_api_key
    ```
-4. Despliega la función `ingest-voice`:
+4. Despliega en un comando con el script incluido (enlaza el proyecto, sube los secretos desde `.env` y despliega `ingest-voice` y `sync-apple-health`):
    ```bash
-   supabase functions deploy ingest-voice
+   bash scripts/deploy_supabase.sh
    ```
-   *(Nota: la función ya valida el JWT del usuario con `supabase.auth.getUser()`, por lo que funciona tanto con verificación JWT activa como estándar).*
+   *(O manualmente con `supabase functions deploy ingest-voice && supabase functions deploy sync-apple-health`).*
 
 ---
 
