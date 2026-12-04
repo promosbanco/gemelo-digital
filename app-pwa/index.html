@@ -85,6 +85,7 @@
           </svg>
         </button>
         <button id="push-btn" class="pill-btn" type="button">Activar Push</button>
+        <button id="diag-btn" class="icon-btn" type="button" title="Estado y Diagnóstico" aria-label="Estado y Diagnóstico">⚙️</button>
         <button id="logout-btn" class="icon-btn" type="button" title="Cerrar sesión" aria-label="Cerrar sesión">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round" />
@@ -92,6 +93,8 @@
         </button>
       </div>
     </header>
+
+    <button id="cloud-update-banner" class="cloud-banner hidden" type="button"></button>
 
     <main id="main-scroll" class="main-content">
       <!-- PESTAÑA 1: GEMINI CHAT & VOZ + RESUMEN DIARIO -->
@@ -126,18 +129,22 @@
           <div id="daily-details" class="daily-details">
             <div id="daily-events-preview" class="daily-block"></div>
             <div id="daily-notes-preview" class="daily-block"></div>
+            <form id="daily-quick-note-form" class="inline-quick-form">
+              <input id="daily-quick-note-input" type="text" placeholder="+ Añadir tarea rápida para hoy..." />
+              <button class="btn btn-secondary btn-sm" type="submit">Añadir</button>
+            </form>
             <div id="daily-briefing-output" class="ai-reason-box hidden"></div>
           </div>
         </div>
 
         <div id="chat-thread" class="chat-thread" aria-live="polite">
           <div class="chat-welcome">
-            <h2>Hola Miguel, ¿qué hacemos hoy?</h2>
-            <p>Respuestas directas y acciones al instante en Google Calendar, Notas, Chollos, Crypto o tu plan Sub 45.</p>
+            <h2 id="chat-greeting">Hola Miguel, ¿qué hacemos hoy?</h2>
+            <p>Respuestas concisas y acciones reales en Google Calendar, Notas, Chollos, Crypto o tu plan Sub 45.</p>
             <div class="quick-prompts">
               <button type="button" class="quick-chip" data-prompt="¿Qué tengo que hacer hoy y qué notas tengo pendientes?">¿Qué tengo hoy?</button>
               <button type="button" class="quick-chip" data-prompt="Dime las pautas exactas de mi próximo entrenamiento para la San Silvestre.">Próximo entreno</button>
-              <button type="button" class="quick-chip" data-prompt="Recuérdame mañana a las 10:00 llevar el coche al taller">Agendar cita mañana</button>
+              <button type="button" class="quick-chip" data-prompt="Agenda mañana a las 17:30 revisar el coche">Agendar mañana 17:30</button>
               <button type="button" class="quick-chip" data-prompt="Avísame de chollos de zapatillas running por menos de 95 euros">Vigilar chollo</button>
             </div>
           </div>
@@ -164,6 +171,10 @@
         </div>
 
         <div id="subpanel-notes" class="subpanel hidden">
+          <form id="notes-quick-form" class="inline-quick-form" style="margin-bottom:8px;">
+            <input id="notes-quick-input" type="text" placeholder="Añadir nota rápida y pulsar Enter..." />
+            <button class="btn btn-secondary btn-sm" type="submit">+</button>
+          </form>
           <div class="filter-row" id="notes-filters">
             <button type="button" class="filter-pill is-active" data-cat="all">Todas</button>
             <button type="button" class="filter-pill" data-cat="compras">Compras</button>
@@ -172,17 +183,25 @@
             <button type="button" class="filter-pill" data-cat="general">General</button>
           </div>
           <div id="notes-list" class="list-stack"></div>
+          <div id="notes-done-section" class="hidden" style="margin-top:10px;">
+            <button id="toggle-done-notes-btn" class="btn btn-secondary btn-sm" type="button">Ver completadas (0)</button>
+            <div id="notes-done-list" class="list-stack hidden" style="margin-top:8px;"></div>
+          </div>
         </div>
       </section>
 
       <!-- PESTAÑA 3: RUNNING (SAN SILVESTRE SUB 45 + APPLE FITNESS + IA) -->
       <section id="tab-running" class="tab-panel hidden">
         <div class="race-banner">
-          <div>
+          <div style="flex:1; min-width:0;">
             <strong>San Silvestre Vallecana · Sub 45:00</strong>
             <span id="race-countdown-label">2 días/sem (Martes y Domingo) · 4:30–4:32/km</span>
+            <div class="progress-wrap">
+              <div id="race-progress-bar" class="progress-fill" style="width:0%;"></div>
+            </div>
+            <span id="race-progress-text" class="progress-meta">0/9 sesiones completadas</span>
           </div>
-          <button id="strategy-modal-btn" class="btn btn-secondary btn-sm" type="button">Zonas y Plan 10K</button>
+          <button id="strategy-modal-btn" class="btn btn-secondary btn-sm" type="button">Zonas y 10K</button>
         </div>
 
         <div class="panel-header-row wrap-row">
@@ -207,12 +226,23 @@
         <form id="instant-deal-form" class="instant-deal-bar">
           <input id="instant-deal-input" type="text" placeholder="Analizar producto o categoría (ej. Garmin, OLED, zapatillas)..." />
           <button id="instant-deal-btn" class="btn btn-secondary btn-sm" type="submit">Analizar</button>
+          <button id="watch-instant-btn" class="btn btn-primary btn-sm hidden" type="button">+ Vigilar</button>
         </form>
 
+        <div class="filter-row" id="deal-browse-pills">
+          <button type="button" class="filter-pill" data-browse-cat="todas">🔥 Top Hot</button>
+          <button type="button" class="filter-pill" data-browse-cat="electronica">💻 Electrónica</button>
+          <button type="button" class="filter-pill" data-browse-cat="telefonia">📱 Telefonía</button>
+          <button type="button" class="filter-pill" data-browse-cat="moda">👟 Deportes/Moda</button>
+          <button type="button" class="filter-pill" data-browse-cat="videojuegos">🎮 Gaming</button>
+          <button type="button" class="filter-pill" data-browse-cat="hogar">🏠 Hogar</button>
+          <button type="button" class="filter-pill" data-browse-cat="viajes">✈️ Viajes</button>
+        </div>
+
         <div class="panel-header-row wrap-row">
-          <span class="section-label" style="margin:0;">Rastreo estilo Chollómetro</span>
+          <span class="section-label" style="margin:0;">Rastreo Chollómetro</span>
           <div class="btn-group">
-            <button id="scan-deals-btn" class="btn btn-secondary btn-sm" type="button">🔥 Buscar chollos</button>
+            <button id="scan-deals-btn" class="btn btn-secondary btn-sm" type="button">🔥 Mis chollos</button>
             <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Vigilar</button>
           </div>
         </div>
@@ -226,9 +256,12 @@
 
       <!-- PESTAÑA 5: CRYPTO -->
       <section id="tab-crypto" class="tab-panel hidden">
-        <div class="panel-header-row">
-          <span class="section-label" style="margin:0;">Alertas activas</span>
-          <button id="add-crypto-fab" class="btn btn-primary btn-sm" type="button">+ Alerta</button>
+        <div class="panel-header-row wrap-row">
+          <span class="section-label" style="margin:0;">Alertas y precios live</span>
+          <div class="btn-group">
+            <button id="refresh-crypto-btn" class="btn btn-secondary btn-sm" type="button">↻ Precios live</button>
+            <button id="add-crypto-fab" class="btn btn-primary btn-sm" type="button">+ Alerta</button>
+          </div>
         </div>
         <div id="crypto-list" class="list-stack"></div>
       </section>
@@ -237,9 +270,11 @@
     <!-- COMPOSER FIJO PARA CHAT GEMINI Y VOZ RÁPIDA -->
     <div id="chat-composer" class="chat-composer">
       <div id="recording-pill" class="recording-pill hidden">
-        <span class="rec-dot"></span>
-        <span id="recording-timer">Grabando 0:00</span>
-        <button id="cancel-rec-btn" class="rec-cancel" type="button">Cancelar</button>
+        <span><span class="rec-dot"></span><span id="recording-timer">Dictando en vivo...</span></span>
+        <div class="btn-group">
+          <button id="send-rec-btn" class="rec-send" type="button">Enviar</button>
+          <button id="cancel-rec-btn" class="rec-cancel" type="button">Cancelar</button>
+        </div>
       </div>
       <form id="voice-form" class="composer-row">
         <button id="mic-btn" class="mic-circle" type="button" aria-label="Grabar mensaje de voz">
@@ -318,3 +353,4 @@
   <script src="./app.js"></script>
 </body>
 </html>
+

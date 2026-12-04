@@ -1,12 +1,13 @@
 // ============================================================================
-// CONFIGURACIÓN EDITABLE DE LA PWA
+// CONFIGURACIÓN EDITABLE DE LA PWA (v3.1)
 // ============================================================================
 const CONFIG = {
   SUPABASE_URL: "https://gzjyfandcewujfepuvfe.supabase.co",
   SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imd6anlmYW5kY2V3dWpmZXB1dmZlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTM4MDYsImV4cCI6MjExMTg4OTgwNn0.JB_KdkEAK3xWYFc---0YXs-2zrzveT_EpGnKxtkF-Zg",
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
-  APPLE_HEALTH_FUNCTION: "sync-apple-health"
+  APPLE_HEALTH_FUNCTION: "sync-apple-health",
+  PWA_VERSION: "v3.2"
 };
 
 (function () {
@@ -37,14 +38,19 @@ const CONFIG = {
     userEmailLabel: document.getElementById("user-email-label"),
     newChatBtn: document.getElementById("new-chat-btn"),
     pushBtn: document.getElementById("push-btn"),
+    diagBtn: document.getElementById("diag-btn"),
+    cloudUpdateBanner: document.getElementById("cloud-update-banner"),
     logoutBtn: document.getElementById("logout-btn"),
     mainScroll: document.getElementById("main-scroll"),
+    chatGreeting: document.getElementById("chat-greeting"),
     dailyDateLabel: document.getElementById("daily-date-label"),
     dailyBriefingBtn: document.getElementById("daily-briefing-btn"),
     dailyToggleBtn: document.getElementById("daily-toggle-btn"),
     dailyDetails: document.getElementById("daily-details"),
     dailyEventsPreview: document.getElementById("daily-events-preview"),
     dailyNotesPreview: document.getElementById("daily-notes-preview"),
+    dailyQuickNoteForm: document.getElementById("daily-quick-note-form"),
+    dailyQuickNoteInput: document.getElementById("daily-quick-note-input"),
     dailyBriefingOutput: document.getElementById("daily-briefing-output"),
     chatThread: document.getElementById("chat-thread"),
     chatComposer: document.getElementById("chat-composer"),
@@ -54,6 +60,7 @@ const CONFIG = {
     sendVoiceBtn: document.getElementById("send-voice-btn"),
     recordingPill: document.getElementById("recording-pill"),
     recordingTimer: document.getElementById("recording-timer"),
+    sendRecBtn: document.getElementById("send-rec-btn"),
     cancelRecBtn: document.getElementById("cancel-rec-btn"),
     summaryNextEvent: document.getElementById("summary-next-event"),
     summaryNotesCount: document.getElementById("summary-notes-count"),
@@ -61,20 +68,30 @@ const CONFIG = {
     syncCalBtn: document.getElementById("sync-cal-btn"),
     calSyncStatus: document.getElementById("cal-sync-status"),
     agendaList: document.getElementById("agenda-list"),
+    notesQuickForm: document.getElementById("notes-quick-form"),
+    notesQuickInput: document.getElementById("notes-quick-input"),
     notesList: document.getElementById("notes-list"),
+    notesDoneSection: document.getElementById("notes-done-section"),
+    toggleDoneNotesBtn: document.getElementById("toggle-done-notes-btn"),
+    notesDoneList: document.getElementById("notes-done-list"),
     addAgendaFab: document.getElementById("add-agenda-fab"),
     addNoteFab: document.getElementById("add-note-fab"),
     raceCountdownLabel: document.getElementById("race-countdown-label"),
+    raceProgressBar: document.getElementById("race-progress-bar"),
+    raceProgressText: document.getElementById("race-progress-text"),
     nextWorkoutGuide: document.getElementById("next-workout-guide"),
     trainingPlanList: document.getElementById("training-plan-list"),
     runningActivitiesList: document.getElementById("running-activities-list"),
     instantDealForm: document.getElementById("instant-deal-form"),
     instantDealInput: document.getElementById("instant-deal-input"),
     instantDealBtn: document.getElementById("instant-deal-btn"),
+    watchInstantBtn: document.getElementById("watch-instant-btn"),
+    dealBrowsePills: document.getElementById("deal-browse-pills"),
     scanDealsBtn: document.getElementById("scan-deals-btn"),
     dealTipsBox: document.getElementById("deal-tips-box"),
     dealFindingsList: document.getElementById("deal-findings-list"),
     pricesList: document.getElementById("prices-list"),
+    refreshCryptoBtn: document.getElementById("refresh-crypto-btn"),
     cryptoList: document.getElementById("crypto-list"),
     modalBackdrop: document.getElementById("modal-backdrop"),
     modalTitle: document.getElementById("modal-title"),
@@ -88,7 +105,7 @@ const CONFIG = {
   }
 
   // ============================================================================
-  // ALMACENAMIENTO PERSISTENTE MULTI-CAPA PARA iOS PWA (localStorage + IDB + Cookie)
+  // ALMACENAMIENTO PERSISTENTE MULTI-CAPA PARA iOS PWA
   // ============================================================================
   const PROJECT_REF = (() => {
     try {
@@ -98,9 +115,11 @@ const CONFIG = {
     }
   })();
   const AUTH_STORAGE_KEY = `sb-${PROJECT_REF}-auth-token`;
+  const COMPACT_RT_KEY = "gemelo_rt_v1";
   const SAVED_EMAIL_KEY = "gemelo_saved_email";
   const CHAT_STORAGE_KEY = "gemelo_chat_history_v2";
   const DAILY_COLLAPSED_KEY = "gemelo_daily_collapsed";
+  const BRIEFING_CACHE_KEY = "gemelo_daily_briefing_cache";
   const NEXT_WORKOUT_KEY = "gemelo_next_workout_v2";
 
   const IDB_NAME = "gemelo_digital_auth_db";
@@ -174,7 +193,7 @@ const CONFIG = {
         document.cookie = `${encodeURIComponent(name)}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secureFlag}`;
       }
     } catch {
-      // Ignore cookie write errors
+      // Ignore
     }
   }
 
@@ -186,6 +205,31 @@ const CONFIG = {
     } catch {
       return null;
     }
+  }
+
+  function persistCompactRefreshBackup(session) {
+    if (!session || !session.refresh_token) return;
+    const compact = JSON.stringify({
+      access_token: session.access_token || "",
+      refresh_token: session.refresh_token
+    });
+    try {
+      window.localStorage.setItem(COMPACT_RT_KEY, compact);
+    } catch {
+      // Ignore
+    }
+    setBackupCookie(COMPACT_RT_KEY, compact);
+    idbSet(COMPACT_RT_KEY, compact);
+  }
+
+  function clearCompactRefreshBackup() {
+    try {
+      window.localStorage.removeItem(COMPACT_RT_KEY);
+    } catch {
+      // Ignore
+    }
+    setBackupCookie(COMPACT_RT_KEY, "");
+    idbSet(COMPACT_RT_KEY, null);
   }
 
   const persistentAuthStorage = {
@@ -200,7 +244,7 @@ const CONFIG = {
       try {
         window.localStorage.setItem(key, value);
       } catch {
-        // Ignore quota errors
+        // Ignore
       }
       setBackupCookie(key, value);
       idbSet(key, value);
@@ -263,6 +307,7 @@ const CONFIG = {
       : null;
 
   let currentSession = null;
+  let activeTab = "voice";
   let toastTimer = null;
   let chatHistory = [];
   let currentAgendaSubtab = "calendar";
@@ -270,8 +315,17 @@ const CONFIG = {
   let lastGoogleSyncAt = 0;
   let syncInProgress = false;
   let currentNextWorkout = null;
+  let cachedPlans = [];
+  let cachedEvents = [];
+  let cachedNotes = [];
+  let cryptoQuotesCache = {};
+  let syncTimerId = null;
 
-  // Estado de grabación rápida de audio
+  // Estado de dictado en vivo y grabación de audio fallback
+  let speechRec = null;
+  let isLiveDictating = false;
+  let dictationCancelled = false;
+  let baseTextBeforeDictation = "";
   let mediaRecorder = null;
   let audioStream = null;
   let audioChunks = [];
@@ -285,7 +339,7 @@ const CONFIG = {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       els.toast.classList.add("hidden");
-    }, 3400);
+    }, 3600);
   }
 
   function escapeHtml(value) {
@@ -300,7 +354,9 @@ const CONFIG = {
   function formatSimpleMarkdown(text) {
     const safe = escapeHtml(text || "");
     return safe
+      .replace(/`([^`]+)`/g, '<code class="chat-code">$1</code>')
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/^\s*[-•]\s+/gm, "• ")
       .replace(/\n/g, "<br>");
   }
 
@@ -364,6 +420,24 @@ const CONFIG = {
     return `${y}-${m}-${d}`;
   }
 
+  function toDatetimeLocalInput(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+
+  function formatRelativeEventTime(iso) {
+    const diffMin = Math.round((Date.parse(iso) - Date.now()) / 60000);
+    if (Number.isNaN(diffMin)) return "";
+    if (diffMin < -30) return "Pasado";
+    if (diffMin <= 0) return "Ahora";
+    if (diffMin < 60) return `En ${diffMin} min`;
+    const hrs = Math.floor(diffMin / 60);
+    if (hrs < 24) return `En ${hrs}h`;
+    const days = Math.round(hrs / 24);
+    return `En ${days}d`;
+  }
+
   function formatPace(secPerKm) {
     const val = Number(secPerKm);
     if (!Number.isFinite(val) || val <= 0) return "—";
@@ -414,12 +488,15 @@ const CONFIG = {
       const { data: refreshed } = await supabaseClient.auth.refreshSession();
       if (refreshed?.session) session = refreshed.session;
     }
-    if (session) currentSession = session;
+    if (session) {
+      currentSession = session;
+      persistCompactRefreshBackup(session);
+    }
     return session;
   }
 
   async function callEdgeFunction(fnName, body) {
-    let session = await ensureFreshSession();
+    const session = await ensureFreshSession();
     if (!session) throw new Error("Sesión no iniciada.");
 
     const invoke = async (token) => {
@@ -449,12 +526,17 @@ const CONFIG = {
       const { data: refreshed } = await supabaseClient.auth.refreshSession();
       if (refreshed?.session?.access_token) {
         currentSession = refreshed.session;
+        persistCompactRefreshBackup(refreshed.session);
         ({ response, data } = await invoke(refreshed.session.access_token));
       }
     }
 
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${response.status}`);
+      const rawErr = String(data.error || `HTTP ${response.status}`);
+      if (response.status === 400 && rawErr.includes("Envía 'text' o 'audioBase64'")) {
+        throw new Error("La Edge Function en Supabase sigue en v1. Ejecuta `bash scripts/deploy_supabase.sh` para activar v2.1.");
+      }
+      throw new Error(rawErr);
     }
     return data;
   }
@@ -487,6 +569,7 @@ const CONFIG = {
 
   // Navegación
   function switchTab(tabName) {
+    activeTab = tabName;
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("hidden", panel.id !== `tab-${tabName}`);
     });
@@ -500,6 +583,8 @@ const CONFIG = {
 
     if (tabName === "agenda" && currentSession) {
       syncGoogleCalendarAuto({ silent: true });
+    } else if (tabName === "crypto" && currentSession) {
+      loadCrypto({ withLivePrices: true });
     }
   }
 
@@ -545,7 +630,7 @@ const CONFIG = {
   }
 
   // ============================================================================
-  // AUTENTICACIÓN PERSISTENTE (SIN VOLVER A PEDIR CONTRASEÑA)
+  // AUTENTICACIÓN PERSISTENTE (TRIPLE CAPA + REFRESH TOKEN COMPACTO)
   // ============================================================================
   try {
     const savedEmail = window.localStorage.getItem(SAVED_EMAIL_KEY);
@@ -556,6 +641,13 @@ const CONFIG = {
     // Ignore
   }
 
+  function updateGreetingHeader() {
+    if (!els.chatGreeting) return;
+    const h = new Date().getHours();
+    const salute = h < 13 ? "Buenos días" : h < 20 ? "Buenas tardes" : "Buenas noches";
+    els.chatGreeting.textContent = `${salute}, Miguel`;
+  }
+
   function setAuthenticatedUI(session) {
     currentSession = session;
     const isLoggedIn = Boolean(session && session.user);
@@ -564,6 +656,7 @@ const CONFIG = {
     els.appShell.classList.toggle("hidden", !isLoggedIn);
 
     if (isLoggedIn) {
+      persistCompactRefreshBackup(session);
       const email = session.user.email || "Conectado";
       els.userEmailLabel.textContent = email;
       try {
@@ -571,34 +664,83 @@ const CONFIG = {
       } catch {
         // Ignore
       }
+      updateGreetingHeader();
       restoreSavedChat();
+      restoreCachedBriefingForToday();
       refreshAllData();
       updatePushButtonState();
       syncGoogleCalendarAuto({ silent: true });
+      checkCloudHealthBanner();
+      if (!syncTimerId) {
+        syncTimerId = setInterval(() => {
+          if (document.visibilityState !== "hidden" && currentSession) {
+            syncGoogleCalendarAuto({ silent: true });
+          }
+        }, 10 * 60 * 1000);
+      }
       if (urlParams.get("briefing") === "1") {
-        loadAiDailyBriefing({ silentErrors: true });
+        loadAiDailyBriefing({ silentErrors: true, force: true });
       }
     }
   }
 
   async function initAuth() {
+    const bootGuard = setTimeout(() => {
+      if (els.authBoot && !els.authBoot.classList.contains("hidden") && !currentSession) {
+        els.authBoot.classList.add("hidden");
+        els.loginView.classList.remove("hidden");
+      }
+    }, 5000);
+
     if (!supabaseClient) {
+      clearTimeout(bootGuard);
       if (els.authBoot) els.authBoot.classList.add("hidden");
       els.loginView.classList.remove("hidden");
       return;
     }
-    await restorePersistedAuthBeforeInit();
-    const { data } = await supabaseClient.auth.getSession();
-    setAuthenticatedUI(data?.session || null);
 
-    supabaseClient.auth.onAuthStateChange((_event, session) => {
-      setAuthenticatedUI(session);
+    await restorePersistedAuthBeforeInit();
+    let { data } = await supabaseClient.auth.getSession();
+    let session = data?.session || null;
+
+    if (!session) {
+      try {
+        const rawBackup =
+          window.localStorage.getItem(COMPACT_RT_KEY) ||
+          getBackupCookie(COMPACT_RT_KEY) ||
+          (await idbGet(COMPACT_RT_KEY));
+        if (rawBackup) {
+          const parsed = JSON.parse(rawBackup);
+          if (parsed?.access_token && parsed?.refresh_token) {
+            const res = await supabaseClient.auth.setSession({
+              access_token: parsed.access_token,
+              refresh_token: parsed.refresh_token
+            });
+            if (res?.data?.session) {
+              session = res.data.session;
+            } else if (parsed.refresh_token) {
+              const ref = await supabaseClient.auth.refreshSession({ refresh_token: parsed.refresh_token });
+              if (ref?.data?.session) session = ref.data.session;
+            }
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    clearTimeout(bootGuard);
+    setAuthenticatedUI(session);
+
+    supabaseClient.auth.onAuthStateChange((_event, nextSession) => {
+      setAuthenticatedUI(nextSession);
     });
 
     const handleResume = async () => {
       if (document.visibilityState === "hidden") return;
       const fresh = await ensureFreshSession();
       if (fresh && currentSession) {
+        updateGreetingHeader();
         syncGoogleCalendarAuto({ silent: true });
       }
     };
@@ -618,7 +760,7 @@ const CONFIG = {
       submitBtn.disabled = true;
       submitBtn.textContent = "Entrando...";
     }
-    const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = "Entrar";
@@ -626,6 +768,9 @@ const CONFIG = {
     if (error) {
       els.loginError.textContent = error.message;
     } else {
+      if (data?.session && els.loginRemember?.checked !== false) {
+        persistCompactRefreshBackup(data.session);
+      }
       try {
         window.localStorage.setItem(SAVED_EMAIL_KEY, email);
       } catch {
@@ -635,11 +780,101 @@ const CONFIG = {
   });
 
   els.logoutBtn.addEventListener("click", async () => {
+    clearCompactRefreshBackup();
     if (supabaseClient) await supabaseClient.auth.signOut();
   });
 
   // ============================================================================
-  // WEB PUSH (NOTIFICACIONES + ESTADO DETALLADO)
+  // DIAGNÓSTICO DE SISTEMA EN VIVO (⚙️ + BANNER AUTOMÁTICO)
+  // ============================================================================
+  async function checkCloudHealthBanner() {
+    if (!currentSession || !els.cloudUpdateBanner) return;
+    try {
+      const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "health" });
+      const missing = [];
+      if (!res.google_cal_v2) missing.push("Apps Script v2");
+      if (!res.has_deal_findings_table) missing.push("SQL v2");
+      if (missing.length > 0) {
+        els.cloudUpdateBanner.textContent = `⚠️ Pendiente en la nube: ${missing.join(" + ")} · Toca para ver cómo activarlo`;
+        els.cloudUpdateBanner.classList.remove("hidden");
+      } else {
+        els.cloudUpdateBanner.classList.add("hidden");
+      }
+    } catch {
+      els.cloudUpdateBanner.textContent = "⚠️ Supabase aún usa v1 (por eso fallan horas/sync) · Toca aquí para desplegar v2.2";
+      els.cloudUpdateBanner.classList.remove("hidden");
+    }
+  }
+
+  if (els.cloudUpdateBanner) {
+    els.cloudUpdateBanner.addEventListener("click", () => els.diagBtn.click());
+  }
+
+  els.diagBtn.addEventListener("click", async () => {
+    openModal(
+      `Diagnóstico · Gemelo ${CONFIG.PWA_VERSION}`,
+      `<div class="empty-box">Comprobando Edge Functions, Google Calendar, SQL y Push...</div>`
+    );
+
+    let pushActive = false;
+    try {
+      const reg = await navigator.serviceWorker?.ready;
+      pushActive = Boolean(await reg?.pushManager?.getSubscription());
+    } catch {
+      pushActive = false;
+    }
+
+    let edgeStatus = { ok: false, version: "v1 (desactualizada)", google_cal_v2: false, has_deal_findings_table: false, has_google_cal_webhook: false };
+    try {
+      const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "health" });
+      edgeStatus = {
+        ok: true,
+        version: res.version || "v2.1",
+        google_cal_v2: Boolean(res.google_cal_v2),
+        has_deal_findings_table: Boolean(res.has_deal_findings_table),
+        has_google_cal_webhook: Boolean(res.has_google_cal_webhook)
+      };
+    } catch (err) {
+      edgeStatus.version = String(err.message || "v1");
+    }
+
+    const row = (label, ok, detail) => `
+      <div class="diag-row">
+        <div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(detail)}</small></div>
+        <span class="badge ${ok ? "badge-success" : "badge-warning"}">${ok ? "OK" : "Pendiente"}</span>
+      </div>
+    `;
+
+    const deployCmd = "bash scripts/deploy_supabase.sh";
+    els.modalBody.innerHTML = `
+      <div class="stack-form">
+        ${row(`PWA ${CONFIG.PWA_VERSION} & Sesión`, true, "Persistencia triple (localStorage + IndexedDB + Cookie)")}
+        ${row("Edge Functions Supabase", edgeStatus.ok, edgeStatus.ok ? `Versión activa: ${edgeStatus.version}` : edgeStatus.version)}
+        ${row("Google Calendar Webhook v2", edgeStatus.google_cal_v2, edgeStatus.google_cal_v2 ? "Lectura bidireccional activa (doGet + doPost)" : "Pega google-apps-script/calendar_webhook.gs y publica Nueva versión")}
+        ${row("Tabla SQL deal_findings", edgeStatus.has_deal_findings_table, edgeStatus.has_deal_findings_table ? "Migración v2 aplicada" : "Ejecuta supabase/migration_v2.sql en Supabase SQL Editor")}
+        ${row("Notificaciones Push iOS", pushActive, pushActive ? "Suscripción activa en este dispositivo" : "Pulsa 'Activar Push' en la barra superior")}
+        ${!edgeStatus.ok ? `
+          <div class="code-box">${deployCmd}</div>
+          <button id="copy-deploy-cmd" class="btn btn-primary btn-sm" type="button">Copiar comando de deploy</button>
+        ` : ""}
+      </div>
+    `;
+
+    const copyBtn = document.getElementById("copy-deploy-cmd");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(deployCmd);
+          showToast("Comando copiado.");
+        } catch {
+          showToast(deployCmd);
+        }
+      });
+    }
+  });
+
+  // ============================================================================
+  // WEB PUSH
   // ============================================================================
   async function updatePushButtonState() {
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
@@ -767,6 +1002,20 @@ const CONFIG = {
     }
   });
 
+  function restoreCachedBriefingForToday() {
+    try {
+      const raw = window.localStorage.getItem(BRIEFING_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed?.date === getLocalYmd() && parsed?.markdown) {
+        els.dailyBriefingOutput.innerHTML = formatSimpleMarkdown(parsed.markdown);
+        els.dailyBriefingOutput.classList.remove("hidden");
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
   async function loadAiDailyBriefing({ silentErrors = false } = {}) {
     els.dailyBriefingBtn.disabled = true;
     els.dailyBriefingBtn.textContent = "Generando...";
@@ -778,10 +1027,19 @@ const CONFIG = {
         mode: "daily_briefing",
         timezone
       });
-      els.dailyBriefingOutput.innerHTML = formatSimpleMarkdown(data.briefing_markdown || data.headline || "");
+      const md = data.briefing_markdown || data.headline || "";
+      els.dailyBriefingOutput.innerHTML = formatSimpleMarkdown(md);
       els.dailyBriefingOutput.classList.remove("hidden");
+      try {
+        window.localStorage.setItem(
+          BRIEFING_CACHE_KEY,
+          JSON.stringify({ date: getLocalYmd(), markdown: md })
+        );
+      } catch {
+        // Ignore
+      }
     } catch (err) {
-      if (!silentErrors) showToast(`Error briefing: ${err.message}`);
+      if (!silentErrors) showToast(err.message);
     } finally {
       els.dailyBriefingBtn.disabled = false;
       els.dailyBriefingBtn.textContent = "✨ Briefing IA";
@@ -789,6 +1047,24 @@ const CONFIG = {
   }
 
   els.dailyBriefingBtn.addEventListener("click", () => loadAiDailyBriefing());
+
+  els.dailyQuickNoteForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const content = els.dailyQuickNoteInput.value.trim();
+    if (!content || !supabaseClient) return;
+    els.dailyQuickNoteInput.value = "";
+    const { error } = await supabaseClient.from("inbox_notes").insert({
+      content,
+      category: "general",
+      done: false
+    });
+    if (error) {
+      showToast(`Error: ${error.message}`);
+      return;
+    }
+    showToast("Tarea añadida.");
+    await loadAgendaAndNotes();
+  });
 
   function renderDailySummaryPreview(events, notes, plans) {
     const todayYmd = getLocalYmd();
@@ -845,7 +1121,7 @@ const CONFIG = {
   });
 
   // ============================================================================
-  // CHAT CON GEMINI + GRABACIÓN DE VOZ + HISTORIAL PERSISTENTE
+  // CHAT CON GEMINI + VOZ + HISTORIAL PERSISTENTE
   // ============================================================================
   function scrollChatToBottom() {
     els.mainScroll.scrollTop = els.mainScroll.scrollHeight;
@@ -888,7 +1164,16 @@ const CONFIG = {
     const rec = item.record || {};
     if (item.type === "agenda_event") {
       const calLabel = item.google_synced ? " + Google Cal" : "";
-      return `Agenda${calLabel}: ${rec.title || "Evento"}`;
+      const dateStr = rec.local_date ? `${formatDateOnly(rec.local_date)} ` : "";
+      const hhmm = rec.local_time || (rec.event_date ? formatTimeOnly(rec.event_date) : "");
+      const when = dateStr || hhmm ? ` (${dateStr}${hhmm})` : "";
+      return `Agenda${calLabel}: ${rec.title || "Evento"}${when}`;
+    }
+    if (item.type === "update_agenda_event") {
+      const dateStr = rec.local_date ? `${formatDateOnly(rec.local_date)} ` : "";
+      const hhmm = rec.local_time || (rec.event_date ? formatTimeOnly(rec.event_date) : "");
+      const when = dateStr || hhmm ? ` (${dateStr}${hhmm})` : "";
+      return `Cita actualizada: ${rec.title || "Evento"}${when}`;
     }
     if (item.type === "delete_agenda_event") {
       return `Cita borrada: ${rec.title || "Evento"}`;
@@ -907,6 +1192,9 @@ const CONFIG = {
     }
     if (item.type === "running_rpe") {
       return item.fallback ? "Nota Running guardada" : "Sensaciones guardadas";
+    }
+    if (item.type === "log_run") {
+      return `Carrera registrada: ${rec.distance_km ?? "?"} km`;
     }
     return "Guardado";
   }
@@ -1021,7 +1309,13 @@ const CONFIG = {
       saveChatHistory();
 
       if (Array.isArray(data.executed) && data.executed.length > 0) {
-        refreshAllData();
+        await refreshAllData();
+        const touchedAgenda = data.executed.some((it) =>
+          it.type === "agenda_event" || it.type === "update_agenda_event" || it.type === "delete_agenda_event"
+        );
+        if (touchedAgenda) {
+          syncGoogleCalendarAuto({ force: true, silent: true });
+        }
       }
     } catch (err) {
       typingRow.innerHTML = `<div class="msg-bubble" style="color: var(--danger);">Error: ${escapeHtml(err.message || err)}</div>`;
@@ -1033,6 +1327,15 @@ const CONFIG = {
 
   els.voiceForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (isLiveDictating && speechRec) {
+      dictationCancelled = false;
+      try {
+        speechRec.stop();
+      } catch {
+        // Ignore
+      }
+      cleanupDictationUI();
+    }
     const text = els.voiceText.value.trim();
     if (!text) return;
     els.voiceText.value = "";
@@ -1040,7 +1343,20 @@ const CONFIG = {
     await sendToGemini({ text });
   });
 
-  // Grabación directa de audio con MediaRecorder
+  // Dictado en vivo (transcripción inmediata al campo de texto) + fallback MediaRecorder
+  function resizeComposerTextarea() {
+    els.voiceText.style.height = "auto";
+    els.voiceText.style.height = `${Math.min(els.voiceText.scrollHeight, 110)}px`;
+    els.voiceText.scrollTop = els.voiceText.scrollHeight;
+  }
+
+  function cleanupDictationUI() {
+    isLiveDictating = false;
+    speechRec = null;
+    els.micBtn.classList.remove("is-recording");
+    els.recordingPill.classList.add("hidden");
+  }
+
   function cleanupRecordingUI() {
     clearInterval(recInterval);
     recInterval = null;
@@ -1053,44 +1369,10 @@ const CONFIG = {
     }
   }
 
-  function startSpeechFallback() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
+  async function startAudioBlobRecording() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       showToast("Usa el micrófono del teclado del iPhone o escribe tu mensaje.");
       els.voiceText.focus();
-      return;
-    }
-    const rec = new SpeechRec();
-    rec.lang = "es-ES";
-    rec.interimResults = false;
-    els.micBtn.classList.add("is-recording");
-    rec.onresult = (e) => {
-      const t = e.results?.[0]?.[0]?.transcript?.trim();
-      if (t) sendToGemini({ text: t });
-    };
-    rec.onerror = () => showToast("No se pudo usar el micrófono.");
-    rec.onend = () => els.micBtn.classList.remove("is-recording");
-    rec.start();
-  }
-
-  els.cancelRecBtn.addEventListener("click", () => {
-    recordingCancelled = true;
-    if (mediaRecorder && mediaRecorder.state !== "inactive") {
-      mediaRecorder.stop();
-    } else {
-      cleanupRecordingUI();
-    }
-  });
-
-  els.micBtn.addEventListener("click", async () => {
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      recordingCancelled = false;
-      mediaRecorder.stop();
-      return;
-    }
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
-      startSpeechFallback();
       return;
     }
 
@@ -1118,7 +1400,8 @@ const CONFIG = {
 
       mediaRecorder.start();
       recSeconds = 0;
-      els.recordingTimer.textContent = "Grabando 0:00 · Toca el micro para enviar";
+      els.recordingTimer.textContent = "Grabando audio 0:00";
+      els.sendRecBtn.classList.remove("hidden");
       els.micBtn.classList.add("is-recording");
       els.recordingPill.classList.remove("hidden");
 
@@ -1126,19 +1409,123 @@ const CONFIG = {
         recSeconds += 1;
         const mins = Math.floor(recSeconds / 60);
         const secs = String(recSeconds % 60).padStart(2, "0");
-        els.recordingTimer.textContent = `Grabando ${mins}:${secs} · Toca el micro para enviar`;
+        els.recordingTimer.textContent = `Grabando audio ${mins}:${secs}`;
         if (recSeconds >= 45 && mediaRecorder && mediaRecorder.state === "recording") {
           mediaRecorder.stop();
         }
       }, 1000);
     } catch {
       cleanupRecordingUI();
-      startSpeechFallback();
+      showToast("No se pudo acceder al micrófono.");
+    }
+  }
+
+  els.sendRecBtn.addEventListener("click", () => {
+    if (isLiveDictating && speechRec) {
+      els.voiceForm.requestSubmit();
+    } else if (mediaRecorder && mediaRecorder.state === "recording") {
+      recordingCancelled = false;
+      mediaRecorder.stop();
+    }
+  });
+
+  els.cancelRecBtn.addEventListener("click", () => {
+    if (isLiveDictating && speechRec) {
+      dictationCancelled = true;
+      try {
+        speechRec.stop();
+      } catch {
+        // Ignore
+      }
+      els.voiceText.value = baseTextBeforeDictation;
+      resizeComposerTextarea();
+      cleanupDictationUI();
+      return;
+    }
+    recordingCancelled = true;
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+    } else {
+      cleanupRecordingUI();
+    }
+  });
+
+  els.micBtn.addEventListener("click", async () => {
+    if (isLiveDictating && speechRec) {
+      dictationCancelled = false;
+      try {
+        speechRec.stop();
+      } catch {
+        // Ignore
+      }
+      cleanupDictationUI();
+      els.voiceText.focus();
+      return;
+    }
+
+    if (mediaRecorder && mediaRecorder.state === "recording") {
+      recordingCancelled = false;
+      mediaRecorder.stop();
+      return;
+    }
+
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      await startAudioBlobRecording();
+      return;
+    }
+
+    let gotAnyTranscript = false;
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "es-ES";
+      rec.interimResults = true;
+      rec.continuous = true;
+      speechRec = rec;
+      isLiveDictating = true;
+      dictationCancelled = false;
+      baseTextBeforeDictation = els.voiceText.value.trim();
+
+      els.recordingTimer.textContent = "Dictando en vivo · Toca Enviar o el micro al terminar";
+      els.sendRecBtn.classList.remove("hidden");
+      els.micBtn.classList.add("is-recording");
+      els.recordingPill.classList.remove("hidden");
+
+      rec.onresult = (event) => {
+        if (dictationCancelled) return;
+        let spoken = "";
+        for (let i = 0; i < event.results.length; i += 1) {
+          spoken += event.results[i][0].transcript;
+        }
+        const cleaned = spoken.trim();
+        if (cleaned) gotAnyTranscript = true;
+        els.voiceText.value = baseTextBeforeDictation
+          ? `${baseTextBeforeDictation}${cleaned ? " " + cleaned : ""}`
+          : cleaned;
+        resizeComposerTextarea();
+      };
+
+      rec.onerror = async (ev) => {
+        const errCode = ev?.error || "";
+        cleanupDictationUI();
+        if (!gotAnyTranscript && !dictationCancelled && errCode !== "aborted" && errCode !== "no-speech") {
+          await startAudioBlobRecording();
+        }
+      };
+
+      rec.onend = () => {
+        if (isLiveDictating) cleanupDictationUI();
+      };
+
+      rec.start();
+    } catch {
+      cleanupDictationUI();
+      await startAudioBlobRecording();
     }
   });
 
   // ============================================================================
-  // AGENDA & NOTAS (SINCRONIZACIÓN BIDIRECCIONAL AUTOMÁTICA GOOGLE CALENDAR)
+  // AGENDA & NOTAS (SINCRONIZACIÓN BIDIRECCIONAL + EDICIÓN + AGRUPACIÓN)
   // ============================================================================
   async function syncGoogleCalendarAuto({ force = false, silent = false } = {}) {
     if (!currentSession || syncInProgress) return;
@@ -1153,17 +1540,21 @@ const CONFIG = {
       const nowTime = formatTimeOnly(new Date().toISOString());
 
       if (res.needs_apps_script_update) {
-        els.calSyncStatus.textContent = `Subidos: ${res.pushed_count || 0} · Falta actualizar Apps Script v2 para importar eventos desde Google.`;
+        els.calSyncStatus.textContent = `Falta actualizar Google Apps Script (calendar_webhook.gs) para importar citas automáticamente desde Google Calendar.`;
         els.calSyncStatus.classList.remove("hidden");
-        if (!silent) showToast("Actualiza el webhook de Google Apps Script (calendar_webhook.gs) para importar citas.");
+        els.calSyncStatus.classList.add("is-warn");
+        if (!silent) showToast("Actualiza Apps Script v2 (ver ⚙️ Diagnóstico).");
       } else {
         els.calSyncStatus.textContent = `Google Calendar sincronizado a las ${nowTime} (+${res.pulled_count || 0} importados, ${res.pushed_count || 0} subidos).`;
-        els.calSyncStatus.classList.remove("hidden");
+        els.calSyncStatus.classList.remove("hidden", "is-warn");
         if (!silent) showToast("Google Calendar sincronizado.");
       }
       await loadAgendaAndNotes();
     } catch (err) {
-      if (!silent) showToast(`Sync Google Cal: ${err.message}`);
+      els.calSyncStatus.textContent = err.message;
+      els.calSyncStatus.classList.remove("hidden");
+      els.calSyncStatus.classList.add("is-warn");
+      if (!silent) showToast(err.message);
     } finally {
       syncInProgress = false;
       els.syncCalBtn.disabled = false;
@@ -1173,7 +1564,54 @@ const CONFIG = {
 
   els.syncCalBtn.addEventListener("click", () => syncGoogleCalendarAuto({ force: true, silent: false }));
 
-  let cachedPlans = [];
+  function renderAgendaGrouped(events) {
+    const todayYmd = getLocalYmd();
+    const tomorrowYmd = getLocalYmd(new Date(Date.now() + 24 * 3600 * 1000));
+    const groups = new Map();
+
+    for (const evItem of events) {
+      const ymd = getLocalYmd(new Date(evItem.event_date));
+      if (!groups.has(ymd)) groups.set(ymd, []);
+      groups.get(ymd).push(evItem);
+    }
+
+    const htmlParts = [];
+    for (const [ymd, items] of groups.entries()) {
+      const labelPrefix = ymd === todayYmd ? "HOY · " : ymd === tomorrowYmd ? "MAÑANA · " : "";
+      htmlParts.push(`<div class="day-group-header">${escapeHtml(labelPrefix + formatDateOnly(ymd))}</div>`);
+      for (const evItem of items) {
+        const parts = formatDateParts(evItem.event_date);
+        const rel = formatRelativeEventTime(evItem.event_date);
+        const calBadge = evItem.synced_google_cal
+          ? '<span class="badge badge-success">Google Cal</span>'
+          : '<span class="badge badge-warning">Pend. sync</span>';
+        htmlParts.push(`
+          <article class="item-card">
+            <div class="item-top">
+              <div class="event-row">
+                <div class="date-box">
+                  <strong>${escapeHtml(parts.day)}</strong>
+                  <span>${escapeHtml(parts.month)}</span>
+                </div>
+                <div>
+                  <h3 class="item-title">${escapeHtml(evItem.title)}</h3>
+                  <div class="item-meta">
+                    <strong>${escapeHtml(formatTimeOnly(evItem.event_date))}</strong>${rel ? ` (${escapeHtml(rel)})` : ""}${evItem.notes ? ` · ${escapeHtml(evItem.notes)}` : ""}
+                  </div>
+                </div>
+              </div>
+              ${calBadge}
+            </div>
+            <div class="item-actions">
+              <button class="btn btn-secondary btn-sm" type="button" data-action="edit-event" data-id="${escapeHtml(evItem.id)}">Editar</button>
+              <button class="btn btn-danger btn-sm" type="button" data-action="delete-event" data-id="${escapeHtml(evItem.id)}">Borrar</button>
+            </div>
+          </article>
+        `);
+      }
+    }
+    return htmlParts.join("");
+  }
 
   async function loadAgendaAndNotes() {
     if (!supabaseClient) return;
@@ -1191,10 +1629,11 @@ const CONFIG = {
         .select("*")
         .order("done", { ascending: true })
         .order("created_at", { ascending: false })
-        .limit(60)
+        .limit(80)
     ]);
 
     const events = agendaRes.data || [];
+    cachedEvents = events;
     const upcomingEvent = events.find((e) => Date.parse(e.event_date) >= Date.now() - 3600 * 1000);
     els.summaryNextEvent.textContent = upcomingEvent
       ? `${formatTimeOnly(upcomingEvent.event_date)} · ${upcomingEvent.title}`
@@ -1205,75 +1644,90 @@ const CONFIG = {
     } else if (events.length === 0) {
       els.agendaList.innerHTML = '<div class="empty-box">No tienes citas próximas. Pulsa <strong>+ Evento</strong>, <strong>↻ Sync</strong> o pídeselo a Gemini.</div>';
     } else {
-      els.agendaList.innerHTML = events
-        .map((evItem) => {
-          const parts = formatDateParts(evItem.event_date);
-          const calBadge = evItem.synced_google_cal
-            ? '<span class="badge badge-success">Google Cal</span>'
-            : '<span class="badge badge-warning">Pend. sync</span>';
-          return `
-            <article class="item-card">
-              <div class="item-top">
-                <div class="event-row">
-                  <div class="date-box">
-                    <strong>${escapeHtml(parts.day)}</strong>
-                    <span>${escapeHtml(parts.month)}</span>
-                  </div>
-                  <div>
-                    <h3 class="item-title">${escapeHtml(evItem.title)}</h3>
-                    <div class="item-meta">${escapeHtml(formatTimeOnly(evItem.event_date))}${evItem.notes ? ` · ${escapeHtml(evItem.notes)}` : ""}</div>
-                  </div>
-                </div>
-                ${calBadge}
-              </div>
-              <div class="item-actions">
-                <button class="btn btn-danger btn-sm" type="button" data-action="delete-event" data-id="${escapeHtml(evItem.id)}">Borrar</button>
-              </div>
-            </article>
-          `;
-        })
-        .join("");
+      els.agendaList.innerHTML = renderAgendaGrouped(events);
     }
 
     const allNotes = notesRes.data || [];
-    const pendingCount = allNotes.filter((n) => !n.done).length;
-    els.summaryNotesCount.textContent = pendingCount === 1 ? "1 pendiente" : `${pendingCount} pendientes`;
+    cachedNotes = allNotes;
+    const pendingNotesAll = allNotes.filter((n) => !n.done);
+    const doneNotesAll = allNotes.filter((n) => n.done);
+    els.summaryNotesCount.textContent = pendingNotesAll.length === 1 ? "1 pendiente" : `${pendingNotesAll.length} pendientes`;
 
     renderDailySummaryPreview(events, allNotes, cachedPlans);
 
-    const filteredNotes =
+    const filterCat = (arr) =>
       currentNoteFilter === "all"
-        ? allNotes
-        : allNotes.filter((n) => (n.category || "general").toLowerCase() === currentNoteFilter);
+        ? arr
+        : arr.filter((n) => (n.category || "general").toLowerCase() === currentNoteFilter);
+
+    const filteredPending = filterCat(pendingNotesAll);
+    const filteredDone = filterCat(doneNotesAll);
+
+    const renderNoteCard = (note) => `
+      <article class="item-card">
+        <div class="item-top">
+          <div class="note-row">
+            <input type="checkbox" data-action="toggle-note" data-id="${escapeHtml(note.id)}" ${note.done ? "checked" : ""} />
+            <div>
+              <div class="item-title ${note.done ? "note-done" : ""}">${escapeHtml(note.content)}</div>
+              <div class="item-meta">
+                <span class="badge badge-accent">${escapeHtml(note.category || "general")}</span>
+                ${note.remind_at ? ` · ⏰ ${escapeHtml(formatDateTime(note.remind_at))}` : ""}
+              </div>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm" type="button" data-action="edit-note" data-id="${escapeHtml(note.id)}">Editar</button>
+            <button class="btn btn-danger btn-sm" type="button" data-action="delete-note" data-id="${escapeHtml(note.id)}">Borrar</button>
+          </div>
+        </div>
+      </article>
+    `;
 
     if (notesRes.error) {
       els.notesList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(notesRes.error.message)}</div>`;
-    } else if (filteredNotes.length === 0) {
-      els.notesList.innerHTML = '<div class="empty-box">No hay notas en esta categoría.</div>';
+    } else if (filteredPending.length === 0) {
+      els.notesList.innerHTML = '<div class="empty-box">No hay notas pendientes en esta categoría.</div>';
     } else {
-      els.notesList.innerHTML = filteredNotes
-        .map(
-          (note) => `
-          <article class="item-card">
-            <div class="item-top">
-              <div class="note-row">
-                <input type="checkbox" data-action="toggle-note" data-id="${escapeHtml(note.id)}" ${note.done ? "checked" : ""} />
-                <div>
-                  <div class="item-title ${note.done ? "note-done" : ""}">${escapeHtml(note.content)}</div>
-                  <div class="item-meta">
-                    <span class="badge badge-accent">${escapeHtml(note.category || "general")}</span>
-                    ${note.remind_at ? ` · ⏰ ${escapeHtml(formatDateTime(note.remind_at))}` : ""}
-                  </div>
-                </div>
-              </div>
-              <button class="btn btn-danger btn-sm" type="button" data-action="delete-note" data-id="${escapeHtml(note.id)}">Borrar</button>
-            </div>
-          </article>
-        `
-        )
-        .join("");
+      els.notesList.innerHTML = filteredPending.map(renderNoteCard).join("");
+    }
+
+    if (filteredDone.length > 0) {
+      els.notesDoneSection.classList.remove("hidden");
+      const isHidden = els.notesDoneList.classList.contains("hidden");
+      els.toggleDoneNotesBtn.textContent = `${isHidden ? "Ver" : "Ocultar"} completadas (${filteredDone.length})`;
+      els.notesDoneList.innerHTML = filteredDone.map(renderNoteCard).join("");
+    } else {
+      els.notesDoneSection.classList.add("hidden");
+      els.notesDoneList.innerHTML = "";
     }
   }
+
+  els.toggleDoneNotesBtn.addEventListener("click", () => {
+    els.notesDoneList.classList.toggle("hidden");
+    const count = els.notesDoneList.children.length;
+    const isHidden = els.notesDoneList.classList.contains("hidden");
+    els.toggleDoneNotesBtn.textContent = `${isHidden ? "Ver" : "Ocultar"} completadas (${count})`;
+  });
+
+  els.notesQuickForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const content = els.notesQuickInput.value.trim();
+    if (!content || !supabaseClient) return;
+    els.notesQuickInput.value = "";
+    const cat = currentNoteFilter !== "all" ? currentNoteFilter : "general";
+    const { error } = await supabaseClient.from("inbox_notes").insert({
+      content,
+      category: cat,
+      done: false
+    });
+    if (error) {
+      showToast(`Error: ${error.message}`);
+      return;
+    }
+    showToast("Nota guardada.");
+    await loadAgendaAndNotes();
+  });
 
   document.getElementById("notes-filters").addEventListener("click", (ev) => {
     const pill = ev.target.closest("[data-cat]");
@@ -1285,23 +1739,27 @@ const CONFIG = {
     loadAgendaAndNotes();
   });
 
-  els.addAgendaFab.addEventListener("click", () => {
-    const tomorrow = new Date(Date.now() + 24 * 3600 * 1000);
-    tomorrow.setMinutes(0, 0, 0);
-    const localIso = new Date(tomorrow.getTime() - tomorrow.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  function openAgendaEventModal(existingEvent = null) {
+    const defaultDate = existingEvent
+      ? toDatetimeLocalInput(existingEvent.event_date)
+      : (() => {
+          const t = new Date(Date.now() + 24 * 3600 * 1000);
+          t.setHours(10, 0, 0, 0);
+          return toDatetimeLocalInput(t.toISOString());
+        })();
 
     openModal(
-      "Nuevo evento en Google Calendar",
+      existingEvent ? "Editar evento de Google Calendar" : "Nuevo evento en Google Calendar",
       `
       <form id="modal-agenda-form" class="stack-form">
         <div class="field">
           <label for="m-agenda-title">Título</label>
-          <input id="m-agenda-title" type="text" required placeholder="Ej. Revisión coche" />
+          <input id="m-agenda-title" type="text" required value="${escapeHtml(existingEvent?.title || "")}" placeholder="Ej. Revisión coche" />
         </div>
         <div class="field-row">
           <div class="field">
             <label for="m-agenda-date">Fecha y hora</label>
-            <input id="m-agenda-date" type="datetime-local" required value="${localIso}" />
+            <input id="m-agenda-date" type="datetime-local" required value="${escapeHtml(defaultDate)}" />
           </div>
           <div class="field">
             <label for="m-agenda-dur">Duración (min)</label>
@@ -1310,9 +1768,9 @@ const CONFIG = {
         </div>
         <div class="field">
           <label for="m-agenda-notes">Notas (opcional)</label>
-          <input id="m-agenda-notes" type="text" placeholder="Taller oficial / detalles" />
+          <input id="m-agenda-notes" type="text" value="${escapeHtml(existingEvent?.notes || "")}" placeholder="Taller oficial / detalles" />
         </div>
-        <button class="btn btn-primary btn-block" type="submit">Guardar y sincronizar con Google</button>
+        <button class="btn btn-primary btn-block" type="submit">${existingEvent ? "Guardar cambios y sincronizar" : "Guardar y sincronizar con Google"}</button>
       </form>
       `
     );
@@ -1323,51 +1781,55 @@ const CONFIG = {
       btn.disabled = true;
       btn.textContent = "Sincronizando...";
       try {
-        const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
-          mode: "sync_calendar",
+        const payload = {
+          mode: existingEvent ? "update_calendar" : "sync_calendar",
+          ...(existingEvent ? { event_id: existingEvent.id } : {}),
           title: document.getElementById("m-agenda-title").value.trim(),
           event_date: new Date(document.getElementById("m-agenda-date").value).toISOString(),
           duration_min: Number(document.getElementById("m-agenda-dur").value) || 60,
           notes: document.getElementById("m-agenda-notes").value.trim() || null
-        });
+        };
+        const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, payload);
         closeModal();
-        showToast(res.google_synced ? "Guardado en tu Google Calendar." : "Guardado localmente en Agenda.");
+        showToast(res.google_synced ? "Sincronizado con Google Calendar." : "Guardado en Agenda.");
         await loadAgendaAndNotes();
+        syncGoogleCalendarAuto({ force: true, silent: true });
       } catch (err) {
         showToast(`Error: ${err.message}`);
         btn.disabled = false;
-        btn.textContent = "Guardar y sincronizar con Google";
+        btn.textContent = existingEvent ? "Guardar cambios y sincronizar" : "Guardar y sincronizar con Google";
       }
     });
-  });
+  }
 
-  els.addNoteFab.addEventListener("click", () => {
+  els.addAgendaFab.addEventListener("click", () => openAgendaEventModal(null));
+
+  function openNoteModal(existingNote = null) {
+    const remindVal = existingNote?.remind_at ? toDatetimeLocalInput(existingNote.remind_at) : "";
+    const cat = existingNote?.category || "general";
     openModal(
-      "Nueva nota rápida",
+      existingNote ? "Editar nota" : "Nueva nota rápida",
       `
       <form id="modal-note-form" class="stack-form">
         <div class="field">
           <label for="m-note-content">Contenido</label>
-          <input id="m-note-content" type="text" required placeholder="Ej. Comprar pañales" />
+          <input id="m-note-content" type="text" required value="${escapeHtml(existingNote?.content || "")}" placeholder="Ej. Comprar pañales" />
         </div>
         <div class="field-row">
           <div class="field">
             <label for="m-note-cat">Categoría</label>
             <select id="m-note-cat">
-              <option value="general">General</option>
-              <option value="compras">Compras</option>
-              <option value="familia">Familia</option>
-              <option value="trabajo">Trabajo</option>
-              <option value="salud">Salud</option>
-              <option value="ideas">Ideas</option>
+              ${["general", "compras", "familia", "trabajo", "salud", "ideas"]
+                .map((c) => `<option value="${c}" ${cat === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
+                .join("")}
             </select>
           </div>
           <div class="field">
             <label for="m-note-remind">Recordar (opcional)</label>
-            <input id="m-note-remind" type="datetime-local" />
+            <input id="m-note-remind" type="datetime-local" value="${escapeHtml(remindVal)}" />
           </div>
         </div>
-        <button class="btn btn-primary btn-block" type="submit">Guardar nota</button>
+        <button class="btn btn-primary btn-block" type="submit">${existingNote ? "Guardar cambios" : "Guardar nota"}</button>
       </form>
       `
     );
@@ -1375,40 +1837,67 @@ const CONFIG = {
     document.getElementById("modal-note-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const rawRemind = document.getElementById("m-note-remind").value;
-      const { error } = await supabaseClient.from("inbox_notes").insert({
+      const fields = {
         content: document.getElementById("m-note-content").value.trim(),
         category: document.getElementById("m-note-cat").value,
-        remind_at: rawRemind ? new Date(rawRemind).toISOString() : null,
-        done: false
-      });
+        remind_at: rawRemind ? new Date(rawRemind).toISOString() : null
+      };
+      const query = existingNote
+        ? supabaseClient.from("inbox_notes").update(fields).eq("id", existingNote.id)
+        : supabaseClient.from("inbox_notes").insert({ ...fields, done: false });
+      const { error } = await query;
       if (error) {
         showToast(`Error: ${error.message}`);
         return;
       }
       closeModal();
-      showToast("Nota guardada.");
+      showToast(existingNote ? "Nota actualizada." : "Nota guardada.");
       await loadAgendaAndNotes();
     });
-  });
+  }
+
+  els.addNoteFab.addEventListener("click", () => openNoteModal(null));
 
   els.agendaList.addEventListener("click", async (ev) => {
-    const btn = ev.target.closest("button[data-action='delete-event']");
-    if (!btn || !supabaseClient) return;
-    btn.disabled = true;
+    const editBtn = ev.target.closest("button[data-action='edit-event']");
+    if (editBtn) {
+      const evObj = cachedEvents.find((e) => e.id === editBtn.getAttribute("data-id"));
+      if (evObj) openAgendaEventModal(evObj);
+      return;
+    }
+
+    const delBtn = ev.target.closest("button[data-action='delete-event']");
+    if (!delBtn || !supabaseClient) return;
+    delBtn.disabled = true;
     try {
       await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
         mode: "delete_calendar",
-        event_id: btn.getAttribute("data-id")
+        event_id: delBtn.getAttribute("data-id")
       });
       showToast("Evento eliminado.");
       await loadAgendaAndNotes();
+      syncGoogleCalendarAuto({ force: true, silent: true });
     } catch (err) {
       showToast(`Error: ${err.message}`);
-      btn.disabled = false;
+      delBtn.disabled = false;
     }
   });
 
-  els.notesList.addEventListener("change", async (ev) => {
+  const handleNotesContainerClick = async (ev) => {
+    const editBtn = ev.target.closest("button[data-action='edit-note']");
+    if (editBtn) {
+      const noteObj = cachedNotes.find((n) => n.id === editBtn.getAttribute("data-id"));
+      if (noteObj) openNoteModal(noteObj);
+      return;
+    }
+    const delBtn = ev.target.closest("button[data-action='delete-note']");
+    if (delBtn && supabaseClient) {
+      await supabaseClient.from("inbox_notes").delete().eq("id", delBtn.getAttribute("data-id"));
+      await loadAgendaAndNotes();
+    }
+  };
+
+  const handleNotesContainerChange = async (ev) => {
     const checkbox = ev.target.closest("input[data-action='toggle-note']");
     if (!checkbox || !supabaseClient) return;
     await supabaseClient
@@ -1416,14 +1905,12 @@ const CONFIG = {
       .update({ done: checkbox.checked })
       .eq("id", checkbox.getAttribute("data-id"));
     await loadAgendaAndNotes();
-  });
+  };
 
-  els.notesList.addEventListener("click", async (ev) => {
-    const btn = ev.target.closest("button[data-action='delete-note']");
-    if (!btn || !supabaseClient) return;
-    await supabaseClient.from("inbox_notes").delete().eq("id", btn.getAttribute("data-id"));
-    await loadAgendaAndNotes();
-  });
+  els.notesList.addEventListener("click", handleNotesContainerClick);
+  els.notesList.addEventListener("change", handleNotesContainerChange);
+  els.notesDoneList.addEventListener("click", handleNotesContainerClick);
+  els.notesDoneList.addEventListener("change", handleNotesContainerChange);
 
   // ============================================================================
   // RUNNING (SAN SILVESTRE VALLECANA SUB 45 + ADAPTACIÓN IA)
@@ -1452,6 +1939,7 @@ const CONFIG = {
         <span class="metric-pill">Ritmo obj.: <strong>${escapeHtml(nextWorkout.target_pace)}</strong></span>
         <span class="metric-pill">Foco: <strong>${escapeHtml(nextWorkout.key_focus)}</strong></span>
       </div>
+      ${nextWorkout.race_readiness_note ? `<div class="item-meta"><strong>Estado Sub 45:</strong> ${escapeHtml(nextWorkout.race_readiness_note)}</div>` : ""}
       ${nextWorkout.adaptation_reason ? `<div class="ai-reason-box"><strong>Criterio Coach IA:</strong> ${escapeHtml(nextWorkout.adaptation_reason)}</div>` : ""}
     `;
   }
@@ -1477,7 +1965,8 @@ const CONFIG = {
     updateRaceCountdown();
     const todayIso = getLocalYmd();
 
-    const [planRes, actRes] = await Promise.all([
+    const [allPlanRes, planRes, actRes] = await Promise.all([
+      supabaseClient.from("training_plan").select("id, status"),
       supabaseClient
         .from("training_plan")
         .select("*")
@@ -1488,8 +1977,15 @@ const CONFIG = {
         .from("running_activities")
         .select("*")
         .order("activity_date", { ascending: false })
-        .limit(12)
+        .limit(15)
     ]);
+
+    const allPlanRows = allPlanRes.data || [];
+    const totalCount = allPlanRows.length || 9;
+    const completedCount = allPlanRows.filter((p) => p.status === "completed").length;
+    const pct = Math.min(100, Math.round((completedCount / Math.max(1, totalCount)) * 100));
+    els.raceProgressBar.style.width = `${pct}%`;
+    els.raceProgressText.textContent = `${completedCount}/${totalCount} sesiones completadas (${pct}%)`;
 
     const plans = planRes.data || [];
     cachedPlans = plans;
@@ -1521,6 +2017,13 @@ const CONFIG = {
           const reasonHtml = row.ai_adaptation_reason
             ? `<div class="ai-reason-box"><strong>Ajuste Gemini:</strong> ${escapeHtml(row.ai_adaptation_reason)}</div>`
             : "";
+          const actionBtns =
+            row.status === "completed" || row.status === "skipped"
+              ? `<button class="btn btn-secondary btn-sm" type="button" data-action="plan-status" data-id="${escapeHtml(row.id)}" data-status="planned">Deshacer</button>`
+              : `
+                <button class="btn btn-secondary btn-sm" type="button" data-action="plan-status" data-id="${escapeHtml(row.id)}" data-status="completed">✓ Completado</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-action="plan-status" data-id="${escapeHtml(row.id)}" data-status="skipped">Saltar</button>
+              `;
           return `
             <article class="item-card ${idx === 0 ? "is-highlight" : ""}">
               <div class="item-top">
@@ -1535,10 +2038,7 @@ const CONFIG = {
                 <span class="metric-pill">Ritmo obj.: <strong>${escapeHtml(row.target_pace || "Libre")}</strong></span>
               </div>
               ${reasonHtml}
-              <div class="item-actions">
-                <button class="btn btn-secondary btn-sm" type="button" data-action="plan-status" data-id="${escapeHtml(row.id)}" data-status="completed">✓ Completado</button>
-                <button class="btn btn-secondary btn-sm" type="button" data-action="plan-status" data-id="${escapeHtml(row.id)}" data-status="skipped">Saltar</button>
-              </div>
+              <div class="item-actions">${actionBtns}</div>
             </article>
           `;
         })
@@ -1580,9 +2080,8 @@ const CONFIG = {
               </div>
               ${notesHtml}
               <div class="item-actions">
-                <button class="btn btn-secondary btn-sm" type="button" data-action="edit-rpe" data-id="${escapeHtml(act.id)}" data-current="${escapeHtml(act.rpe_notes || "")}">
-                  Sensaciones
-                </button>
+                <button class="btn btn-secondary btn-sm" type="button" data-action="edit-rpe" data-id="${escapeHtml(act.id)}" data-current="${escapeHtml(act.rpe_notes || "")}">Sensaciones</button>
+                <button class="btn btn-danger btn-sm" type="button" data-action="delete-run" data-id="${escapeHtml(act.id)}">Borrar</button>
               </div>
             </article>
           `;
@@ -1602,30 +2101,37 @@ const CONFIG = {
         <div>
           <strong style="font-size:13px;">Zonas de ritmo</strong>
           <table class="mini-table">
-            <thead><tr><th>Zona</th><th>Ritmo</th><th>Uso</th></tr></thead>
+            <thead><tr><th>Zona</th><th>Ritmo</th><th>RPE / Uso</th></tr></thead>
             <tbody>
-              <tr><td><strong>Z2 Fácil</strong></td><td>5:30–5:50/km</td><td>Tirada larga, cal/enfr</td></tr>
-              <tr><td><strong>Z3 Controlado</strong></td><td>4:55–5:10/km</td><td>Ritmo MM y progresivos</td></tr>
-              <tr><td><strong>Z4 Umbral</strong></td><td>4:38–4:45/km</td><td>Bloques largos y Tempo</td></tr>
-              <tr><td><strong>Ritmo 10K</strong></td><td>4:30–4:36/km</td><td>Series y carrera</td></tr>
+              <tr><td><strong>Z2 Fácil</strong></td><td>5:30–5:50/km</td><td>4–5/10 · Tirada larga, cal/enfr</td></tr>
+              <tr><td><strong>Z3 Controlado</strong></td><td>4:55–5:10/km</td><td>6–7/10 · Ritmo MM y progresivos</td></tr>
+              <tr><td><strong>Z4 Umbral</strong></td><td>4:38–4:45/km</td><td>7.5–8/10 · Bloques y Tempo</td></tr>
+              <tr><td><strong>Ritmo 10K</strong></td><td>4:30–4:36/km</td><td>8.5–9/10 · Series y carrera</td></tr>
             </tbody>
           </table>
         </div>
         <div>
-          <strong style="font-size:13px;">Estrategia Km a Km (31 dic)</strong>
+          <strong style="font-size:13px;">Estrategia Km a Km (31 de diciembre)</strong>
           <table class="mini-table">
-            <thead><tr><th>Tramo</th><th>Plan A (45:15)</th><th>Plan B (44:55)</th></tr></thead>
+            <thead><tr><th>Km</th><th>Tramo</th><th>Plan A (45:15)</th><th>Plan B (44:55)</th></tr></thead>
             <tbody>
-              <tr><td>Km 1–2 (Salida/falso llano)</td><td>4:38 / 4:35</td><td>4:35 / 4:32</td></tr>
-              <tr><td>Km 3–7 (Bajada y llano)</td><td>4:25–4:28</td><td>4:23–4:26</td></tr>
-              <tr><td>Km 8–9 (Subida Albufera)</td><td>4:36 / 4:44</td><td>4:34 / 4:42</td></tr>
-              <tr><td>Km 10 (Meta a tope)</td><td>4:30 (45:15)</td><td>4:31 (44:55)</td></tr>
+              <tr><td>Km 1</td><td>Salida / tráfico</td><td>4:38 (04:38)</td><td>4:35 (04:35)</td></tr>
+              <tr><td>Km 2</td><td>Falso llano</td><td>4:35 (09:13)</td><td>4:32 (09:07)</td></tr>
+              <tr><td>Km 3</td><td>Bajada suave</td><td>4:28 (13:41)</td><td>4:25 (13:32)</td></tr>
+              <tr><td>Km 4</td><td>Bajada rápida</td><td>4:25 (18:06)</td><td>4:23 (17:55)</td></tr>
+              <tr><td>Km 5</td><td>Llano / bajada</td><td>4:25 (22:31)</td><td>4:23 (22:18)</td></tr>
+              <tr><td>Km 6</td><td>Bajada fluida</td><td>4:26 (26:57)</td><td>4:24 (26:42)</td></tr>
+              <tr><td>Km 7</td><td>Llano rápido</td><td>4:28 (31:25)</td><td>4:26 (31:08)</td></tr>
+              <tr><td>Km 8</td><td>Inicio subida</td><td>4:36 (36:01)</td><td>4:34 (35:42)</td></tr>
+              <tr><td>Km 9</td><td>Cuesta Albufera</td><td>4:44 (40:45)</td><td>4:42 (40:24)</td></tr>
+              <tr><td>Km 10</td><td>Meta a tope</td><td>4:30 (45:15)</td><td>4:31 (44:55)</td></tr>
+              <tr><td><strong>META</strong></td><td><strong>10 km</strong></td><td><strong>45:15 (4:31)</strong></td><td><strong>44:55 (4:29)</strong></td></tr>
             </tbody>
           </table>
         </div>
         <div class="item-meta">
           <strong>Fuerza (Mié/Jue 25–30 min):</strong> Sentadilla/zancada 3×10, Peso muerto rumano 3×10, Gemelo 3×15, Plancha lateral 3×30s.<br>
-          <strong>Plan B:</strong> Si solo sales 1 día, prioriza Martes. Si juegas pádel en semana de carga, recorta 2–3 km el domingo.<br>
+          <strong>Plan B:</strong> Si solo sales 1 día, prioriza Martes. Si juegas pádel en semana de carga, recorta 2–3 km el domingo. Con lluvia/viento corre por RPE.<br>
           <strong>Semáforo:</strong> Verde (&le;3/10) -15–20% Z2 · Ámbar (4–5/10) bici/elíptica · Rojo parar.
         </div>
       </div>
@@ -1675,18 +2181,40 @@ Cuerpo JSON:
   });
 
   document.getElementById("adapt-plan-btn").addEventListener("click", () => {
+    const quickTags = [
+      { label: "🎾 Jugué pádel", text: "Jugué pádel esta semana; valora recortar 2–3 km si toca tirada larga." },
+      { label: "🦵 Piernas cargadas", text: "Noto piernas cargadas del último esfuerzo." },
+      { label: "🟡 Molestia 2-3/10", text: "Tengo una molestia leve (2-3/10) que cede al calentar." },
+      { label: "🌧️ Lluvia/viento", text: "Hace viento/lluvia fuerte, mejor guiar por RPE." },
+      { label: "1️⃣ Solo 1 día", text: "Esta semana solo puedo salir 1 día." },
+      { label: "💪 Genial", text: "Me encuentro fresco y con buenas sensaciones para apretar según plan." }
+    ];
+
     openModal(
       "Pautas y adaptación del siguiente entreno",
       `
       <form id="modal-adapt-form" class="stack-form">
+        <div class="chip-select-row" id="adapt-quick-chips">
+          ${quickTags
+            .map((t) => `<button type="button" class="quick-chip" data-ctx="${escapeHtml(t.text)}">${escapeHtml(t.label)}</button>`)
+            .join("")}
+        </div>
         <div class="field">
           <label for="m-adapt-context">¿Alguna novedad o sensación hoy? (opcional)</label>
-          <textarea id="m-adapt-context" rows="3" placeholder="Ej. Ayer jugué pádel / piernas frescas / leve carga en gemelo (2/10) / solo puedo salir un día"></textarea>
+          <textarea id="m-adapt-context" rows="3" placeholder="Toca una etiqueta arriba o escribe cómo te encuentras..."></textarea>
         </div>
         <button class="btn btn-primary btn-block" type="submit">Generar pautas y adaptar plan</button>
       </form>
       `
     );
+
+    document.getElementById("adapt-quick-chips").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ctx]");
+      if (!btn) return;
+      const box = document.getElementById("m-adapt-context");
+      const snippet = btn.getAttribute("data-ctx") || "";
+      box.value = box.value.trim() ? `${box.value.trim()} ${snippet}` : snippet;
+    });
 
     document.getElementById("modal-adapt-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -1720,7 +2248,7 @@ Cuerpo JSON:
   });
 
   document.getElementById("add-run-fab").addEventListener("click", () => {
-    const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const nowLocal = toDatetimeLocalInput(new Date().toISOString());
     openModal(
       "Registrar carrera de Apple Fitness",
       `
@@ -1810,6 +2338,14 @@ Cuerpo JSON:
   });
 
   els.runningActivitiesList.addEventListener("click", async (ev) => {
+    const delBtn = ev.target.closest("button[data-action='delete-run']");
+    if (delBtn && supabaseClient) {
+      await supabaseClient.from("running_activities").delete().eq("id", delBtn.getAttribute("data-id"));
+      showToast("Carrera eliminada.");
+      await loadRunning();
+      return;
+    }
+
     const btn = ev.target.closest("button[data-action='edit-rpe']");
     if (!btn || !supabaseClient) return;
     const id = btn.getAttribute("data-id");
@@ -1837,7 +2373,7 @@ Cuerpo JSON:
   });
 
   // ============================================================================
-  // CHOLLÓMETRO (PRODUCTO / CATEGORÍA + ANÁLISIS EN VIVO)
+  // CHOLLÓMETRO (PRODUCTO / CATEGORÍA + EXPLORADOR DE CATEGORÍAS)
   // ============================================================================
   function parseRadarMeta(row) {
     let category = row.category || "todas";
@@ -1862,7 +2398,7 @@ Cuerpo JSON:
 
     if (!deals || deals.length === 0) {
       els.dealFindingsList.innerHTML =
-        '<div class="empty-box">Pulsa <strong>🔥 Buscar chollos</strong> o escribe un producto/categoría arriba para analizar Chollómetro al instante.</div>';
+        '<div class="empty-box">Toca una categoría arriba (ej. <strong>🔥 Top Hot</strong>) o escribe un producto/categoría para analizar Chollómetro al instante.</div>';
       return;
     }
 
@@ -1963,7 +2499,7 @@ Cuerpo JSON:
       .join("");
   }
 
-  async function runChollometroScan({ query = null, category = null } = {}) {
+  async function runChollometroScan({ query = null, category = null, browseHot = false } = {}) {
     els.scanDealsBtn.disabled = true;
     els.instantDealBtn.disabled = true;
     els.scanDealsBtn.textContent = "Analizando...";
@@ -1971,25 +2507,58 @@ Cuerpo JSON:
       const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
         mode: "scan_deals",
         ...(query ? { query } : {}),
-        ...(category ? { category } : {})
+        ...(category ? { category } : {}),
+        ...(browseHot ? { browse_hot: true } : {})
       });
       renderDealFindings(res.deals || [], res.tips || []);
-      showToast(`Analizados ${res.scanned_total || 0} chollos reales (${(res.deals || []).length} coincidencias).`);
-      if (!query) await loadPrices();
+      showToast(`Analizados ${res.scanned_total || 0} chollos (${(res.deals || []).length} destacados).`);
+      if (!query && !browseHot) await loadPrices();
     } catch (err) {
-      showToast(`Error Chollómetro: ${err.message}`);
+      showToast(err.message);
     } finally {
       els.scanDealsBtn.disabled = false;
       els.instantDealBtn.disabled = false;
-      els.scanDealsBtn.textContent = "🔥 Buscar chollos";
+      els.scanDealsBtn.textContent = "🔥 Mis chollos";
     }
   }
+
+  els.instantDealInput.addEventListener("input", () => {
+    els.watchInstantBtn.classList.toggle("hidden", !els.instantDealInput.value.trim());
+  });
 
   els.instantDealForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const q = els.instantDealInput.value.trim();
     if (!q) return;
     await runChollometroScan({ query: q });
+  });
+
+  els.watchInstantBtn.addEventListener("click", async () => {
+    const q = els.instantDealInput.value.trim();
+    if (!q) return;
+    try {
+      await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+        mode: "save_price_watch",
+        product_name: q,
+        category: "todas",
+        min_temp: 100
+      });
+      showToast(`Vigilando «${q}» en Chollómetro.`);
+      els.watchInstantBtn.classList.add("hidden");
+      await loadPrices();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  els.dealBrowsePills.addEventListener("click", async (ev) => {
+    const pill = ev.target.closest("[data-browse-cat]");
+    if (!pill) return;
+    const cat = pill.getAttribute("data-browse-cat");
+    document.querySelectorAll("#deal-browse-pills .filter-pill").forEach((el) => {
+      el.classList.toggle("is-active", el === pill);
+    });
+    await runChollometroScan({ category: cat, browseHot: true });
   });
 
   els.scanDealsBtn.addEventListener("click", () => runChollometroScan());
@@ -2071,9 +2640,9 @@ Cuerpo JSON:
   });
 
   // ============================================================================
-  // ALERTAS CRYPTO
+  // ALERTAS CRYPTO + PRECIOS EN VIVO
   // ============================================================================
-  async function loadCrypto() {
+  async function loadCrypto({ withLivePrices = false } = {}) {
     if (!supabaseClient) return;
     const { data, error } = await supabaseClient
       .from("crypto_alerts")
@@ -2090,11 +2659,41 @@ Cuerpo JSON:
       return;
     }
 
+    if (withLivePrices) {
+      try {
+        const syms = data.map((r) => r.symbol);
+        const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+          mode: "crypto_prices",
+          symbols: syms
+        });
+        cryptoQuotesCache = res.quotes || {};
+      } catch {
+        // Ignorar si v1 aún no tiene crypto_prices
+      }
+    }
+
     const labels = { above: "Sube de", below: "Baja de", signal: "Variación 24h ≥" };
     els.cryptoList.innerHTML = data
       .map((row) => {
         const unit = row.condition === "signal" ? "%" : " USD";
         const condText = `${labels[row.condition] || row.condition} ${row.threshold ?? "—"}${row.threshold !== null ? unit : ""}`;
+        const q = cryptoQuotesCache[String(row.symbol || "").toUpperCase()];
+        let liveHtml = "";
+        if (q && q.price) {
+          const pctCls = q.change_24h >= 0 ? "delta-up" : "delta-down";
+          const pctSign = q.change_24h >= 0 ? "+" : "";
+          let distHtml = "";
+          if (row.condition !== "signal" && row.threshold) {
+            const diffPct = ((Number(row.threshold) - q.price) / q.price) * 100;
+            distHtml = ` · Dist. umbral: <strong>${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(1)}%</strong>`;
+          }
+          liveHtml = `
+            <div class="metrics-row">
+              <span class="metric-pill">Actual (${escapeHtml(q.source)}): <strong>$${Number(q.price).toLocaleString("en-US", { maximumFractionDigits: 4 })}</strong></span>
+              <span class="metric-pill">24h: <span class="${pctCls}">${pctSign}${Number(q.change_24h).toFixed(2)}%</span>${distHtml}</span>
+            </div>
+          `;
+        }
         return `
           <article class="item-card">
             <div class="item-top">
@@ -2104,6 +2703,7 @@ Cuerpo JSON:
               </div>
               <span class="badge ${row.active ? "badge-accent" : "badge-warning"}">${row.active ? "Activa" : "Pausada"}</span>
             </div>
+            ${liveHtml}
             <div class="item-actions">
               <button class="btn btn-secondary btn-sm" type="button" data-action="toggle-crypto" data-id="${escapeHtml(row.id)}" data-active="${row.active}">
                 ${row.active ? "Pausar" : "Activar"}
@@ -2115,6 +2715,14 @@ Cuerpo JSON:
       })
       .join("");
   }
+
+  els.refreshCryptoBtn.addEventListener("click", async () => {
+    els.refreshCryptoBtn.disabled = true;
+    els.refreshCryptoBtn.textContent = "Actualizando...";
+    await loadCrypto({ withLivePrices: true });
+    els.refreshCryptoBtn.disabled = false;
+    els.refreshCryptoBtn.textContent = "↻ Precios live";
+  });
 
   document.getElementById("add-crypto-fab").addEventListener("click", () => {
     openModal(
@@ -2159,7 +2767,7 @@ Cuerpo JSON:
       }
       closeModal();
       showToast("Alerta crypto creada.");
-      await loadCrypto();
+      await loadCrypto({ withLivePrices: true });
     });
   });
 
@@ -2180,8 +2788,9 @@ Cuerpo JSON:
 
   async function refreshAllData() {
     await loadRunning();
-    await Promise.all([loadAgendaAndNotes(), loadPrices(), loadCrypto()]);
+    await Promise.all([loadAgendaAndNotes(), loadPrices(), loadCrypto({ withLivePrices: activeTab === "crypto" })]);
   }
 
   initAuth();
 })();
+

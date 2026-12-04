@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v2.1";
+const EDGE_VERSION = "v2.2";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -10,9 +10,10 @@ const corsHeaders: Record<string, string> = {
 
 const GEMINI_MODELS = [
   "gemini-3.6-flash",
-  "gemini-3-flash-preview",
   "gemini-3.5-flash",
+  "gemini-3-flash-preview",
   "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
 ];
 
 const MIGUEL_RUNNING_PROFILE = {
@@ -313,54 +314,110 @@ function extractSpanishTimeFallback(
   rawText: string,
   timezone: string,
 ): { dateYmd: string | null; timeHm: string | null } {
-  const lower = (rawText || "")
+  const wordNums: Record<string, string> = {
+    una: "1",
+    un: "1",
+    dos: "2",
+    tres: "3",
+    cuatro: "4",
+    cinco: "5",
+    seis: "6",
+    siete: "7",
+    ocho: "8",
+    nueve: "9",
+    diez: "10",
+    once: "11",
+    doce: "12",
+    trece: "13",
+    catorce: "14",
+    quince: "15",
+    dieciseis: "16",
+    diecisiete: "17",
+    dieciocho: "18",
+    diecinueve: "19",
+    veinte: "20",
+    veintiuna: "21",
+    veintiuno: "21",
+    veintidos: "22",
+    veintitres: "23",
+  };
+
+  let lower = (rawText || "")
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
 
+  lower = lower.replace(
+    /\b(a\s+las?|sobre\s+las?|las?)\s+(una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|diecinueve|veinte|veintiuna|veintiuno|veintidos|veintitres)\b/g,
+    (_m, prefix: string, w: string) => `${prefix} ${wordNums[w] || w}`,
+  );
+
   let timeHm: string | null = null;
 
-  if (/\bmediodia\b/.test(lower)) {
-    timeHm = "12:00";
+  const explicitColon = /\b(?:a\s+las?\s+|las?\s+|sobre\s+las?\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:h|hs|horas)?(?:\s+(?:de\s+la\s+|del\s+)(manana|tarde|noche|madrugada|mediodia))?/i.exec(lower);
+  const spokenMatch = /\b(?:a\s+las?\s+|sobre\s+las?\s+|a\s+la\s+)(\d{1,2})(?:\s+(y\s+media|y\s+cuarto|menos\s+cuarto))?(?:\s*(?:h|hs|horas|en\s+punto))?(?:\s+(?:de\s+la\s+|del\s+)(manana|tarde|noche|madrugada|mediodia))?\b/i.exec(lower);
+
+  let hour: number | null = null;
+  let minute = 0;
+  let period: string | undefined;
+
+  if (explicitColon) {
+    hour = Number(explicitColon[1]);
+    minute = Number(explicitColon[2]);
+    period = explicitColon[3];
+  } else if (spokenMatch) {
+    hour = Number(spokenMatch[1]);
+    const frac = (spokenMatch[2] || "").replace(/\s+/g, " ");
+    period = spokenMatch[3];
+    if (frac === "y media") minute = 30;
+    else if (frac === "y cuarto") minute = 15;
+    else if (frac === "menos cuarto") {
+      hour = hour === 0 ? 23 : hour - 1;
+      minute = 45;
+    }
+  } else if (/\bmediodia\b/.test(lower)) {
+    hour = 12;
+    minute = 0;
   } else if (/\bmedianoche\b/.test(lower)) {
-    timeHm = "00:00";
-  } else {
-    const explicitColon = /\b(?:a\s+las?\s+|las?\s+|sobre\s+las?\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:h|hs|horas)?(?:\s+de\s+la\s+(manana|tarde|noche|madrugada))?/i.exec(lower);
-    const spokenMatch = /\b(?:a\s+las?\s+|sobre\s+las?\s+|a\s+la\s+)(\d{1,2})(?:\s+(y\s+media|y\s+cuarto|menos\s+cuarto))?(?:\s*(?:h|horas|en\s+punto))?(?:\s+de\s+la\s+(manana|tarde|noche|madrugada))?\b/i.exec(lower);
+    hour = 0;
+    minute = 0;
+  }
 
-    let hour: number | null = null;
-    let minute = 0;
-    let period: string | undefined;
-
-    if (explicitColon) {
-      hour = Number(explicitColon[1]);
-      minute = Number(explicitColon[2]);
-      period = explicitColon[3];
-    } else if (spokenMatch) {
-      hour = Number(spokenMatch[1]);
-      const frac = (spokenMatch[2] || "").replace(/\s+/g, " ");
-      period = spokenMatch[3];
-      if (frac === "y media") minute = 30;
-      else if (frac === "y cuarto") minute = 15;
-      else if (frac === "menos cuarto") {
-        hour = hour === 0 ? 23 : hour - 1;
-        minute = 45;
-      }
+  if (hour !== null && hour >= 0 && hour <= 23) {
+    if (period === "tarde" || period === "noche") {
+      if (hour >= 1 && hour <= 11) hour += 12;
+      else if (period === "noche" && hour === 12) hour = 0;
+    } else if (period === "mediodia") {
+      if (hour >= 1 && hour <= 3) hour += 12;
+    } else if (period === "madrugada" && hour === 12) {
+      hour = 0;
     }
-
-    if (hour !== null && hour >= 0 && hour <= 23) {
-      if (period === "tarde" || period === "noche") {
-        if (hour >= 1 && hour <= 11) hour += 12;
-        else if (period === "noche" && hour === 12) hour = 0;
-      } else if (period === "madrugada" && hour === 12) {
-        hour = 0;
-      }
-      timeHm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-    }
+    timeHm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
   }
 
   let dateYmd: string | null = null;
   const { todayDate } = formatNowInTimezone(timezone);
+  const [curYear, curMonth, curDay] = todayDate.split("-").map(Number);
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+
+  const monthNames: Record<string, number> = {
+    enero: 1, ene: 1,
+    febrero: 2, feb: 2,
+    marzo: 3, mar: 3,
+    abril: 4, abr: 4,
+    mayo: 5, may: 5,
+    junio: 6, jun: 6,
+    julio: 7, jul: 7,
+    agosto: 8, ago: 8,
+    septiembre: 9, setiembre: 9, sep: 9, sept: 9,
+    octubre: 10, oct: 10,
+    noviembre: 11, nov: 11,
+    diciembre: 12, dic: 12,
+  };
+
+  const explicitMonthMatch = /\b(?:el\s+)?(\d{1,2})\s+de\s+(enero|ene|febrero|feb|marzo|mar|abril|abr|mayo|may|junio|jun|julio|jul|agosto|ago|septiembre|setiembre|sep|sept|octubre|oct|noviembre|nov|diciembre|dic)(?:\s+de\s+(\d{4}))?\b/.exec(lower);
+  const slashDateMatch = /\b(?:el\s+)?(\d{1,2})[\/-](\d{1,2})(?:[\/-](\d{2,4}))?\b/.exec(lower);
+  const dayOfMonthMatch = /\bel\s+dia\s+(\d{1,2})\b/.exec(lower);
 
   if (/\bpasado\s+manana\b/.test(lower)) {
     dateYmd = addDaysYmd(todayDate, 2);
@@ -368,6 +425,37 @@ function extractSpanishTimeFallback(
     dateYmd = addDaysYmd(todayDate, 1);
   } else if (/\bhoy\b/.test(lower)) {
     dateYmd = todayDate;
+  } else if (explicitMonthMatch) {
+    const dNum = Number(explicitMonthMatch[1]);
+    const mNum = monthNames[explicitMonthMatch[2]];
+    let yNum = explicitMonthMatch[3] ? Number(explicitMonthMatch[3]) : curYear;
+    if (!explicitMonthMatch[3] && mNum < curMonth && curMonth - mNum > 2) yNum += 1;
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
+    }
+  } else if (slashDateMatch) {
+    const dNum = Number(slashDateMatch[1]);
+    const mNum = Number(slashDateMatch[2]);
+    let yNum = slashDateMatch[3] ? Number(slashDateMatch[3]) : curYear;
+    if (yNum < 100) yNum += 2000;
+    if (!slashDateMatch[3] && mNum < curMonth && curMonth - mNum > 2) yNum += 1;
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
+    }
+  } else if (dayOfMonthMatch) {
+    const dNum = Number(dayOfMonthMatch[1]);
+    if (dNum >= 1 && dNum <= 31) {
+      let yNum = curYear;
+      let mNum = curMonth;
+      if (dNum < curDay) {
+        mNum += 1;
+        if (mNum > 12) {
+          mNum = 1;
+          yNum += 1;
+        }
+      }
+      dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
+    }
   } else {
     const weekdayMap: Record<string, number> = {
       domingo: 0,
@@ -378,18 +466,17 @@ function extractSpanishTimeFallback(
       viernes: 5,
       sabado: 6,
     };
-    const wdMatch = /\b(?:el|este|proximo)\s+(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.exec(lower);
+    const wdMatch = /\b(?:(el|este|proximo)\s+)?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.exec(lower);
     if (wdMatch) {
-      const targetDow = weekdayMap[wdMatch[1]];
-      for (let i = 1; i <= 7; i += 1) {
+      const qualifier = wdMatch[1] || "";
+      const targetDow = weekdayMap[wdMatch[2]];
+      const startOffset = qualifier === "este" ? 0 : 1;
+      for (let i = startOffset; i <= 7; i += 1) {
         const candYmd = addDaysYmd(todayDate, i);
         const noonIso = localDateTimeToUtcIso(candYmd, "12:00", timezone);
-        if (noonIso) {
-          const dow = new Date(noonIso).getUTCDay();
-          if (dow === targetDow) {
-            dateYmd = candYmd;
-            break;
-          }
+        if (noonIso && new Date(noonIso).getUTCDay() === targetDow) {
+          dateYmd = candYmd;
+          break;
         }
       }
     }
@@ -435,15 +522,12 @@ function resolveEventDateTime(params: {
     }
   }
 
-  if (spanish.dateYmd && (!dateYmd || (dateYmd === nowParts.ymd && spanish.dateYmd !== nowParts.ymd))) {
+  // Si el texto del usuario especifica explícitamente fecha o hora en español, manda siempre sobre posibles derivas del modelo.
+  if (spanish.dateYmd) {
     dateYmd = spanish.dateYmd;
   }
-
   if (spanish.timeHm) {
-    const looksLikeNowClock = timeHm === nowParts.hm;
-    if (!timeHm || looksLikeNowClock) {
-      timeHm = spanish.timeHm;
-    }
+    timeHm = spanish.timeHm;
   }
 
   if (!dateYmd) {
@@ -497,49 +581,59 @@ async function callGeminiStructured<T>(params: {
   timeoutMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   let lastError = "Sin respuesta de Gemini";
-  for (const model of GEMINI_MODELS) {
+  for (let mIdx = 0; mIdx < GEMINI_MODELS.length; mIdx += 1) {
+    const model = GEMINI_MODELS[mIdx];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 22000);
+    const perModelTimeout = Math.min(params.timeoutMs ?? 10000, Math.max(7000, 10000 - mIdx * 700));
 
-    try {
-      const generationConfig: Record<string, unknown> = {
-        temperature: params.temperature ?? 0.25,
-        responseMimeType: "application/json",
-        responseSchema: params.schema,
-      };
-      if (!model.includes("2.5")) {
-        generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
-      }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), perModelTimeout);
 
-      const response = await fetch(endpoint, {
-        method: "POST",
-        signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: params.systemPrompt }] },
-          contents: params.contents,
-          generationConfig,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        lastError = `${model} HTTP ${response.status}: ${errorText.slice(0, 220)}`;
-        if (response.status === 404 || response.status === 429 || response.status === 503 || response.status === 400) {
-          continue;
+      try {
+        const generationConfig: Record<string, unknown> = {
+          temperature: params.temperature ?? 0.25,
+          responseMimeType: "application/json",
+          responseSchema: params.schema,
+        };
+        if (!model.includes("2.5")) {
+          generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
         }
-        throw new Error(lastError);
-      }
 
-      const payload = (await response.json()) as Record<string, unknown>;
-      const rawJson = extractGeminiJsonText(payload);
-      const parsed = JSON.parse(rawJson) as T;
-      return { data: parsed, modelUsed: model };
-    } catch (err) {
-      lastError = `${model}: ${formatError(err)}`;
-    } finally {
-      clearTimeout(timer);
+        const response = await fetch(endpoint, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: params.systemPrompt }] },
+            contents: params.contents,
+            generationConfig,
+          }),
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          lastError = `${model} HTTP ${response.status}: ${errorText.slice(0, 180)}`;
+          if ((response.status === 503 || response.status === 429) && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
+          if (response.status === 404 || response.status === 429 || response.status === 503 || response.status === 400) {
+            break;
+          }
+          throw new Error(lastError);
+        }
+
+        const payload = (await response.json()) as Record<string, unknown>;
+        const rawJson = extractGeminiJsonText(payload);
+        const parsed = JSON.parse(rawJson) as T;
+        return { data: parsed, modelUsed: model };
+      } catch (err) {
+        lastError = `${model}: ${formatError(err)}`;
+        break;
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }
   throw new Error(lastError);
@@ -857,7 +951,15 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
 
   const enrichEvent = (ev: Record<string, unknown>) => {
     const p = getLocalPartsInTimezone(new Date(String(ev.event_date)), timezone);
-    return { ...ev, local_date: p.ymd, local_time: p.hm };
+    const out: Record<string, unknown> = {
+      id: ev.id,
+      title: ev.title,
+      local_date: p.ymd,
+      local_time: p.hm,
+      synced_google_cal: Boolean(ev.synced_google_cal),
+    };
+    if (ev.notes) out.notes = String(ev.notes).slice(0, 140);
+    return out;
   };
 
   const allEvents = (agendaRes.data ?? []).map((e) => enrichEvent(e as Record<string, unknown>));
@@ -865,26 +967,49 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const upcomingEvents = allEvents.filter((ev) => String(ev.local_date) > todayDate);
 
   const recentRunsFormatted = (runsRes.data ?? []).map((r) => ({
-    ...r,
-    pace_formatted: formatPace(r.avg_pace_sec_km),
-    duration_min: r.moving_time_sec ? Math.round(Number(r.moving_time_sec) / 60) : null,
+    name: r.name,
+    date: String(r.activity_date || "").slice(0, 10),
+    km: r.distance_km,
+    pace: formatPace(r.avg_pace_sec_km),
+    min: r.moving_time_sec ? Math.round(Number(r.moving_time_sec) / 60) : null,
+    ...(r.avg_hr ? { hr: r.avg_hr } : {}),
+    ...(r.rpe_notes ? { rpe: String(r.rpe_notes).slice(0, 140) } : {}),
   }));
 
   return {
     today_date: todayDate,
     today_events: todayEvents,
     upcoming_14d_events: upcomingEvents,
-    pending_notes: notesRes.data ?? [],
+    pending_notes: (notesRes.data ?? []).map((n) => ({
+      id: n.id,
+      content: String(n.content || "").slice(0, 140),
+      category: n.category || "general",
+      ...(n.remind_at ? { remind_at: n.remind_at } : {}),
+    })),
     watched_deals: (pricesRes.data ?? []).map((p) => ({
       product_name: p.product_name,
       category: p.category || "todas",
-      max_price: p.target_price && Number(p.target_price) < 90000 ? p.target_price : null,
+      ...(p.target_price && Number(p.target_price) < 90000 ? { max_price: p.target_price } : {}),
       min_temp: p.min_temp ?? 100,
     })),
-    recent_deal_findings: dealsRes.error ? [] : (dealsRes.data ?? []),
+    recent_deal_findings: dealsRes.error
+      ? []
+      : (dealsRes.data ?? []).map((d) => ({
+          title: String(d.title || "").slice(0, 100),
+          price: d.price_text,
+          store: d.store,
+          temp: d.temperature,
+        })),
     active_crypto_alerts: cryptoRes.data ?? [],
     recent_runs: recentRunsFormatted,
-    upcoming_training_plan: planRes.data ?? [],
+    upcoming_training_plan: (planRes.data ?? []).map((pl) => ({
+      date: pl.planned_date,
+      session: pl.session_type,
+      km: pl.target_distance_km,
+      pace: pl.target_pace,
+      status: pl.status,
+      desc: String(pl.description || "").slice(0, 140),
+    })),
     running_profile: MIGUEL_RUNNING_PROFILE,
   };
 }
@@ -1935,11 +2060,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
             notes: action.notes?.trim() || null,
             duration_min: action.duration_min,
           });
+          const localP = getLocalPartsInTimezone(new Date(resolvedIso), timezone);
           executed.push({
             type: "agenda_event",
             table: "agenda_events",
             google_synced: result.google_synced,
-            record: result.record,
+            record: { ...result.record, local_date: localP.ymd, local_time: localP.hm },
           });
         } else if (action.type === "update_agenda_event") {
           const eventId = (action.event_id ?? "").trim();
@@ -1961,11 +2087,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
             notes: action.notes !== undefined ? action.notes?.trim() || null : undefined,
             duration_min: action.duration_min,
           });
+          const localP = getLocalPartsInTimezone(new Date(String(result.record.event_date)), timezone);
           executed.push({
             type: "update_agenda_event",
             table: "agenda_events",
             google_synced: result.google_synced,
-            record: result.record,
+            record: { ...result.record, local_date: localP.ymd, local_time: localP.hm },
           });
         } else if (action.type === "delete_agenda_event") {
           const eventId = (action.event_id ?? "").trim();
