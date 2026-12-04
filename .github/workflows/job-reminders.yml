@@ -1,0 +1,36 @@
+name: Job Recordatorios y Sync Calendario
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: "job-reminders"
+  cancel-in-progress: false
+
+jobs:
+  reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Sincronizar Google Calendar y enviar recordatorios Push
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
+          GOOGLE_CAL_WEBHOOK_URL: ${{ secrets.GOOGLE_CAL_WEBHOOK_URL }}
+          GOOGLE_CAL_WEBHOOK_SECRET: ${{ secrets.GOOGLE_CAL_WEBHOOK_SECRET }}
+        run: python -m jobs.reminders_and_briefing --mode reminders

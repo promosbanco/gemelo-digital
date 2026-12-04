@@ -8,7 +8,13 @@ from typing import Any
 
 import httpx
 
-from jobs.db import get_env_required, get_supabase, http_request_with_retry
+from jobs.db import (
+    MIGUEL_RUNNING_PROFILE,
+    call_gemini_json,
+    get_env_required,
+    get_supabase,
+    http_request_with_retry,
+)
 from jobs.send_push import send_push_notification
 
 logger = logging.getLogger("jobs.strava_coach")
@@ -142,48 +148,30 @@ def ask_gemini_to_adapt_plan(
     recent_activities: list[dict[str, Any]],
     upcoming_plan: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    gemini_api_key = get_env_required("GEMINI_API_KEY")
-    endpoint = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.5-flash-lite:generateContent?key={gemini_api_key}"
-    )
-
     system_prompt = (
-        "Eres un entrenador experto de running y fisiólogo deportivo. "
-        "Analiza las carreras de las últimas 4 semanas (distancia, ritmo, pulso medio/máximo, desnivel y notas de sensaciones RPE) "
-        "junto con los próximos entrenamientos planificados. "
-        "Detecta señales de fatiga acumulada, sobrecarga cardiovascular o buena asimilación. "
-        "Si conviene ajustar alguna sesión futura (bajar volumen/intensidad o mantener/progresar), marca should_adapt=true "
-        "y devuelve nuevos valores coherentes junto con ai_adaptation_reason claro en español. "
+        "Eres el entrenador personal de running de Miguel. "
+        "Conoces su objetivo: San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km), "
+        "su estructura fija de 2 días/semana (Martes calidad + Domingo tirada larga), sus zonas (Z2 5:30-5:50, Z3 4:55-5:10, Z4 4:38-4:45, 10K 4:30-4:36) "
+        "y su regla de pádel y semáforo de molestias. "
+        "Analiza las carreras de las últimas 4 semanas junto con las próximas sesiones del plan. "
+        "Si conviene ajustar alguna sesión futura, marca should_adapt=true y explica claro en español el porqué. "
         "No inventes plan_id: usa exclusivamente los UUID proporcionados."
     )
 
     user_context = {
         "today": date.today().isoformat(),
+        "athlete_profile": MIGUEL_RUNNING_PROFILE,
         "recent_4_weeks_activities": recent_activities,
         "upcoming_training_plan": upcoming_plan,
     }
 
-    resp = http_request_with_retry(
+    return call_gemini_json(
         client,
-        "POST",
-        endpoint,
-        headers={"Content-Type": "application/json"},
-        json={
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": json.dumps(user_context, ensure_ascii=False)}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "responseMimeType": "application/json",
-                "responseSchema": COACH_RESPONSE_SCHEMA,
-            },
-        },
-        retries=3,
+        system_prompt=system_prompt,
+        user_payload=json.dumps(user_context, ensure_ascii=False),
+        response_schema=COACH_RESPONSE_SCHEMA,
+        temperature=0.2,
     )
-    resp.raise_for_status()
-    payload = resp.json()
-    raw_text = payload["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(raw_text)
 
 
 def run_strava_coach(force_adapt: bool = False) -> int:

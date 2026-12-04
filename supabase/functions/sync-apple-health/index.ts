@@ -6,6 +6,32 @@ const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+const GEMINI_MODELS = [
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+];
+
+const MIGUEL_SAN_SILVESTRE_PROFILE = {
+  race: "San Silvestre Vallecana 10K — 31 de diciembre de 2026",
+  goal: "Sub 45:00 (4:30–4:32/km) · Plan A: 45:15 (4:31/km) · Plan B: 44:55 (4:29/km)",
+  reference: "Media Maratón Nocturna Móstoles a 5:01/km (95%)",
+  frequency: "2 días/semana fijos (Martes calidad + Domingo tirada larga) ~25 km/sem + 1 día opcional de fuerza preventiva (Mié o Jue, 25–30 min)",
+  zones: {
+    Z2_facil: "5:30–5:50/km (RPE 4–5/10) — Tirada larga, calentamiento y enfriamiento",
+    Z3_controlado: "4:55–5:10/km (RPE 6–7/10) — Ritmo MM y finales progresivos",
+    Z4_umbral: "4:38–4:45/km (RPE 7.5–8/10) — Bloques largos y Tempo continuo",
+    ritmo_10K: "4:30–4:36/km (RPE 8.5–9/10) — Series específicas y carrera",
+  },
+  rules: [
+    "Si solo puede salir 1 día en la semana: priorizar siempre el martes (umbral / ritmo 10K).",
+    "Pádel: evitar lunes y sábado; si juega en semana de carga, recortar 2–3 km la tirada larga del domingo.",
+    "Lluvia o viento fuerte: correr por RPE olvidando el ritmo exacto del reloj.",
+    "Semáforo molestias: Verde (<=3/10, cede al calentar) -> -15-20% volumen y Z2; Ámbar (4-5/10, empeora) -> bici/elíptica; Rojo -> parar.",
+  ],
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -24,12 +50,60 @@ function formatError(err: unknown): string {
   return JSON.stringify(err);
 }
 
+function formatPace(secPerKm: unknown): string {
+  const val = Number(secPerKm);
+  if (!Number.isFinite(val) || val <= 0) return "—";
+  const mins = Math.floor(val / 60);
+  const secs = Math.round(val % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}/km`;
+}
+
+function extractGeminiJsonText(payload: Record<string, unknown>): string {
+  const candidates = payload?.candidates as Array<{
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+  }> | undefined;
+  const parts = candidates?.[0]?.content?.parts ?? [];
+  const text = parts
+    .filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
+  if (!text) throw new Error("Gemini no devolvió contenido.");
+  return text;
+}
+
 const COACH_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
     coach_summary: {
       type: "STRING",
-      description: "Resumen breve y motivador en español (máximo 220 caracteres) del estado y ajuste del plan.",
+      description: "Resumen breve y directo en español (máximo 210 caracteres) del ajuste y pautas para el siguiente entreno.",
+    },
+    next_workout: {
+      type: "OBJECT",
+      description: "Pautas detalladas y concisas para el próximo entrenamiento de Miguel.",
+      properties: {
+        planned_date: { type: "STRING" },
+        session_type: { type: "STRING" },
+        warmup: { type: "STRING" },
+        main_block: { type: "STRING" },
+        cooldown: { type: "STRING" },
+        target_distance_km: { type: "NUMBER" },
+        target_pace: { type: "STRING" },
+        key_focus: { type: "STRING" },
+        adaptation_reason: { type: "STRING" },
+      },
+      required: [
+        "planned_date",
+        "session_type",
+        "warmup",
+        "main_block",
+        "cooldown",
+        "target_distance_km",
+        "target_pace",
+        "key_focus",
+        "adaptation_reason",
+      ],
     },
     adjustments: {
       type: "ARRAY",
@@ -48,13 +122,19 @@ const COACH_RESPONSE_SCHEMA = {
       },
     },
   },
-  required: ["coach_summary", "adjustments"],
+  required: ["coach_summary", "next_workout", "adjustments"],
 };
 
 async function adaptTrainingPlanWithGemini(
   supabase: SupabaseClient,
   geminiApiKey: string,
-): Promise<{ coach_summary: string; adapted_count: number }> {
+  userContextNotes = "",
+): Promise<{
+  coach_summary: string;
+  adapted_count: number;
+  next_workout: Record<string, unknown> | null;
+  model_used?: string;
+}> {
   const fourWeeksAgo = new Date(Date.now() - 28 * 24 * 3600 * 1000).toISOString();
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -71,111 +151,139 @@ async function adaptTrainingPlanWithGemini(
       .gte("planned_date", todayStr)
       .in("status", ["planned", "adapted"])
       .order("planned_date", { ascending: true })
-      .limit(7),
+      .limit(9),
   ]);
 
   if (actRes.error) throw actRes.error;
   if (planRes.error) throw planRes.error;
 
-  const recentActivities = actRes.data ?? [];
+  const recentActivities = (actRes.data ?? []).map((a) => ({
+    ...a,
+    pace_formatted: formatPace(a.avg_pace_sec_km),
+    duration_min: a.moving_time_sec ? Math.round(Number(a.moving_time_sec) / 60) : null,
+  }));
   const upcomingPlan = planRes.data ?? [];
 
   if (upcomingPlan.length === 0) {
     return {
       coach_summary: "No hay sesiones futuras activas en el plan para adaptar.",
       adapted_count: 0,
+      next_workout: null,
     };
   }
 
   const systemPrompt = [
-    "Eres un entrenador experto de running conectado a los datos de Apple Fitness / Watch del usuario.",
-    "Analiza las carreras de las últimas 4 semanas (distancia, ritmo, pulsaciones media/máxima, desnivel y sensaciones RPE)",
-    "junto con los próximos entrenamientos del plan.",
-    "Si ves fatiga alta, pulsaciones elevadas o carga acumulada, adapta volumen o ritmo en los próximos días y explícalo claro en español.",
-    "Si la asimilación es buena, mantén o ajusta ligeramente la progresión.",
-    "Usa únicamente los UUID exactos de 'plan_id' proporcionados.",
+    "Eres el entrenador personal de running de Miguel.",
+    "Conoces perfectamente su objetivo: San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km),",
+    "su estructura fija de 2 días/semana (Martes calidad + Domingo tirada larga), sus zonas exactas (Z2 5:30-5:50, Z3 4:55-5:10, Z4 4:38-4:45, 10K 4:30-4:36)",
+    "y sus reglas (pádel -> recortar 2-3 km tirada larga del domingo; semáforo de molestias Verde/Ámbar/Rojo).",
+    "Analiza sus carreras previas de las últimas 4 semanas + cualquier novedad que indique Miguel hoy,",
+    "adapta las próximas sesiones si hace falta (o mantén la progresión si va bien) y devuelve las pautas concretas de su SIGUIENTE entrenamiento (calentamiento, bloque principal, enfriamiento, ritmos y foco clave).",
+    "Usa únicamente los UUID exactos de 'plan_id' proporcionados. Sé conciso, práctico y técnico.",
   ].join(" ");
 
   const userContext = {
     today: todayStr,
+    athlete_profile: MIGUEL_SAN_SILVESTRE_PROFILE,
+    user_feedback_today: userContextNotes.trim() || "Sin novedades adicionales.",
     recent_4_weeks_activities: recentActivities,
     upcoming_training_plan: upcomingPlan,
   };
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  let advice: {
+    coach_summary?: string;
+    next_workout?: Record<string, unknown>;
+    adjustments?: Array<{
+      plan_id: string;
+      should_adapt: boolean;
+      new_session_type?: string;
+      new_description?: string;
+      new_target_distance_km?: number;
+      new_target_pace?: string;
+      ai_adaptation_reason?: string;
+    }>;
+  } | null = null;
+  let modelUsed = "";
+  let lastError = "Error llamando a Gemini";
 
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: JSON.stringify(userContext) }] }],
-        generationConfig: {
-          temperature: 0.2,
-          thinkingConfig: { thinkingLevel: "minimal" },
-          responseMimeType: "application/json",
-          responseSchema: COACH_RESPONSE_SCHEMA,
-        },
-      }),
-    });
-
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`Gemini HTTP ${res.status}: ${errTxt.slice(0, 260)}`);
-    }
-
-    const payload = await res.json();
-    const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawJson) throw new Error("Gemini no devolvió contenido.");
-
-    const advice = JSON.parse(rawJson) as {
-      coach_summary?: string;
-      adjustments?: Array<{
-        plan_id: string;
-        should_adapt: boolean;
-        new_session_type?: string;
-        new_description?: string;
-        new_target_distance_km?: number;
-        new_target_pace?: string;
-        ai_adaptation_reason?: string;
-      }>;
-    };
-
-    const validIds = new Set(upcomingPlan.map((p) => p.id));
-    let adaptedCount = 0;
-
-    for (const adj of advice.adjustments ?? []) {
-      if (!validIds.has(adj.plan_id) || !adj.should_adapt) continue;
-      const updateFields: Record<string, unknown> = {
-        status: "adapted",
-        ai_adaptation_reason: adj.ai_adaptation_reason || "Ajustado automáticamente según tu carga reciente.",
+  for (const model of GEMINI_MODELS) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 22000);
+    try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.2,
+        responseMimeType: "application/json",
+        responseSchema: COACH_RESPONSE_SCHEMA,
       };
-      if (adj.new_session_type) updateFields.session_type = adj.new_session_type;
-      if (adj.new_description) updateFields.description = adj.new_description;
-      if (adj.new_target_distance_km !== undefined && Number.isFinite(Number(adj.new_target_distance_km))) {
-        updateFields.target_distance_km = Number(adj.new_target_distance_km);
+      if (!model.includes("2.5")) {
+        generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
       }
-      if (adj.new_target_pace) updateFields.target_pace = adj.new_target_pace;
 
-      const { error: updErr } = await supabase
-        .from("training_plan")
-        .update(updateFields)
-        .eq("id", adj.plan_id);
-      if (updErr) throw updErr;
-      adaptedCount += 1;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: JSON.stringify(userContext) }] }],
+          generationConfig,
+        }),
+      });
+
+      if (!res.ok) {
+        const errTxt = await res.text();
+        lastError = `${model} HTTP ${res.status}: ${errTxt.slice(0, 220)}`;
+        if (res.status === 404 || res.status === 429 || res.status === 503 || res.status === 400) {
+          continue;
+        }
+        throw new Error(lastError);
+      }
+
+      const payload = (await res.json()) as Record<string, unknown>;
+      const rawJson = extractGeminiJsonText(payload);
+      advice = JSON.parse(rawJson);
+      modelUsed = model;
+      break;
+    } catch (err) {
+      lastError = `${model}: ${formatError(err)}`;
+    } finally {
+      clearTimeout(timer);
     }
-
-    return {
-      coach_summary: advice.coach_summary || `Plan revisado: ${adaptedCount} sesiones adaptadas.`,
-      adapted_count: adaptedCount,
-    };
-  } finally {
-    clearTimeout(timer);
   }
+
+  if (!advice) throw new Error(lastError);
+
+  const validIds = new Set(upcomingPlan.map((p) => p.id));
+  let adaptedCount = 0;
+
+  for (const adj of advice.adjustments ?? []) {
+    if (!validIds.has(adj.plan_id) || !adj.should_adapt) continue;
+    const updateFields: Record<string, unknown> = {
+      status: "adapted",
+      ai_adaptation_reason: adj.ai_adaptation_reason || "Ajustado según tu carga reciente y objetivo Sub 45.",
+    };
+    if (adj.new_session_type) updateFields.session_type = adj.new_session_type;
+    if (adj.new_description) updateFields.description = adj.new_description;
+    if (adj.new_target_distance_km !== undefined && Number.isFinite(Number(adj.new_target_distance_km))) {
+      updateFields.target_distance_km = Number(adj.new_target_distance_km);
+    }
+    if (adj.new_target_pace) updateFields.target_pace = adj.new_target_pace;
+
+    const { error: updErr } = await supabase
+      .from("training_plan")
+      .update(updateFields)
+      .eq("id", adj.plan_id);
+    if (updErr) throw updErr;
+    adaptedCount += 1;
+  }
+
+  return {
+    coach_summary: advice.coach_summary || `Plan revisado: ${adaptedCount} sesiones adaptadas.`,
+    adapted_count: adaptedCount,
+    next_workout: advice.next_workout || null,
+    model_used: modelUsed,
+  };
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -224,9 +332,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "El cuerpo debe ser JSON válido." }, 400);
   }
 
-  if (body.mode === "adapt_only") {
+  if (body.mode === "adapt_only" || body.mode === "next_workout") {
     try {
-      const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey);
+      const userNotes = typeof body.user_context === "string" ? body.user_context : "";
+      const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, userNotes);
       return jsonResponse({ ok: true, ...coach });
     } catch (err) {
       return jsonResponse({ ok: false, error: formatError(err) }, 500);
@@ -304,10 +413,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
     let coachSummary = "Entrenamiento guardado.";
     let adaptedCount = 0;
+    let nextWorkout: Record<string, unknown> | null = null;
     if (body.adapt_plan !== false) {
-      const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey);
+      const coach = await adaptTrainingPlanWithGemini(
+        supabase,
+        geminiApiKey,
+        record.rpe_notes || "",
+      );
       coachSummary = coach.coach_summary;
       adaptedCount = coach.adapted_count;
+      nextWorkout = coach.next_workout;
     }
 
     return jsonResponse({
@@ -315,6 +430,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       activity: savedActivity,
       coach_summary: coachSummary,
       adapted_count: adaptedCount,
+      next_workout: nextWorkout,
     });
   } catch (err) {
     return jsonResponse({ ok: false, error: formatError(err) }, 500);

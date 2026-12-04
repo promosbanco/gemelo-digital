@@ -3,284 +3,298 @@ from __future__ import annotations
 import json
 import logging
 import re
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
-from bs4 import BeautifulSoup
 
-from jobs.db import get_supabase, http_request_with_retry
+from jobs.db import call_gemini_json, get_supabase, http_request_with_retry
 from jobs.send_push import send_push_notification
 
 logger = logging.getLogger("jobs.price_radar")
 
 DEFAULT_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+    "User-Agent": "Mozilla/5.0 (compatible; GemeloDigital/2.0)",
+    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9",
 }
 
-STORE_SELECTORS: dict[str, list[str]] = {
-    "amazon": [
-        ".a-price .a-offscreen",
-        "#priceblock_ourprice",
-        "#priceblock_dealprice",
-        "#corePriceDisplay_desktop_feature_div .a-offscreen",
-    ],
-    "pccomponentes": [
-        "#precio-main",
-        "[data-testid='normal-price']",
-        ".priceBlock__price",
-    ],
-    "mediamarkt": [
-        "[data-test='branded-price-whole-value']",
-        "[data-test='product-price']",
-    ],
-    "decathlon": [
-        ".vtmn-price",
-        "[data-testid='product-price']",
-    ],
-    "elcorteingles": [
-        ".price-sale",
-        ".price._big",
-        "meta[itemprop='price']",
-    ],
+CATEGORY_SLUGS: dict[str, str] = {
+    "electronica": "electronica",
+    "tecnologia": "electronica",
+    "informatica": "electronica",
+    "telefonia": "telefonia",
+    "moviles": "telefonia",
+    "videojuegos": "videojuegos",
+    "gaming": "videojuegos",
+    "moda": "moda-y-accesorios",
+    "deportes": "moda-y-accesorios",
+    "zapatillas": "moda-y-accesorios",
+    "viajes": "viajes-y-ocio",
+    "ocio": "viajes-y-ocio",
+    "hogar": "jardin-y-bricolaje",
+    "jardin": "jardin-y-bricolaje",
+    "bricolaje": "jardin-y-bricolaje",
 }
 
-GENERIC_SELECTORS = [
-    "[itemprop='price']",
-    "[data-price]",
-    ".product-price",
-    ".price-current",
-    ".current-price",
-    ".offer-price",
-    ".price",
-]
-
-PRICE_NUMBER_RE = re.compile(r"(\d[\d.,\s]*\d|\d+)")
+TEMP_TITLE_RE = re.compile(r"^(-?\d+)\s*°\s*-\s*(.+)$")
+PRICE_NUM_RE = re.compile(r"(\d[\d.,]*)")
 
 
-def parse_price_string(raw: str | int | float | None) -> float | None:
-    """Normaliza precios en formato europeo (1.299,99 €) o anglosajón (1,299.99)."""
-    if raw is None:
+def parse_price_number(raw: str | None) -> float | None:
+    if not raw:
         return None
-    if isinstance(raw, (int, float)):
-        val = float(raw)
-        return round(val, 2) if 0 < val < 1_000_000 else None
-
-    text = str(raw).replace("\xa0", " ").strip()
-    match = PRICE_NUMBER_RE.search(text)
-    if not match:
+    m = PRICE_NUM_RE.search(raw.replace("\xa0", " "))
+    if not m:
         return None
-
-    token = match.group(1).replace(" ", "")
+    token = m.group(1)
     if "," in token and "." in token:
-        if token.rfind(",") > token.rfind("."):
-            normalized = token.replace(".", "").replace(",", ".")
-        else:
-            normalized = token.replace(",", "")
+        token = token.replace(".", "").replace(",", ".") if token.rfind(",") > token.rfind(".") else token.replace(",", "")
     elif "," in token:
-        parts = token.split(",")
-        if len(parts[-1]) == 3 and len(parts[0]) >= 1:
-            normalized = token.replace(",", "")
-        else:
-            normalized = token.replace(",", ".")
-    elif "." in token:
-        parts = token.split(".")
-        if len(parts[-1]) == 3 and len(parts[0]) >= 1:
-            normalized = token.replace(".", "")
-        else:
-            normalized = token
-    else:
-        normalized = token
-
+        token = token.replace(",", ".")
     try:
-        value = float(normalized)
+        val = float(token)
+        return round(val, 2) if 0 < val < 500_000 else None
     except ValueError:
         return None
 
-    if value <= 0 or value >= 1_000_000:
-        return None
-    return round(value, 2)
 
+def parse_chollometro_rss(xml_text: str) -> list[dict[str, Any]]:
+    deals: list[dict[str, Any]] = []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        logger.warning("XML inválido en feed Chollómetro: %s", exc)
+        return []
 
-def _extract_from_json_ld(soup: BeautifulSoup) -> float | None:
-    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
-        raw_text = script.string or script.get_text()
-        if not raw_text:
+    for item in root.findall(".//item"):
+        raw_title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        guid = (item.findtext("guid") or link).strip()
+        if not raw_title or not link:
             continue
-        try:
-            payload = json.loads(raw_text)
-        except json.JSONDecodeError:
-            continue
 
-        nodes: list[Any] = payload if isinstance(payload, list) else [payload]
-        while nodes:
-            node = nodes.pop(0)
-            if isinstance(node, list):
-                nodes.extend(node)
-                continue
-            if not isinstance(node, dict):
-                continue
+        temp = 0
+        title = raw_title
+        m = TEMP_TITLE_RE.match(raw_title)
+        if m:
+            temp = int(m.group(1))
+            title = m.group(2).strip()
 
-            if "@graph" in node and isinstance(node["@graph"], list):
-                nodes.extend(node["@graph"])
+        store: str | None = None
+        price_text: str | None = None
+        image_url: str | None = None
+        for child in item:
+            local_tag = child.tag.split("}")[-1].lower()
+            if local_tag == "merchant":
+                store = (child.attrib.get("name") or "").strip() or None
+                price_text = (child.attrib.get("price") or "").strip() or None
+            elif local_tag == "thumbnail" and not image_url:
+                image_url = (child.attrib.get("url") or "").strip() or None
 
-            offers = node.get("offers")
-            if isinstance(offers, dict):
-                price = parse_price_string(offers.get("price") or offers.get("lowPrice"))
-                if price is not None:
-                    return price
-            elif isinstance(offers, list):
-                for offer in offers:
-                    if isinstance(offer, dict):
-                        price = parse_price_string(offer.get("price") or offer.get("lowPrice"))
-                        if price is not None:
-                            return price
+        pub_iso: str | None = None
+        pub_raw = (item.findtext("pubDate") or "").strip()
+        if pub_raw:
+            try:
+                pub_iso = parsedate_to_datetime(pub_raw).astimezone(timezone.utc).isoformat()
+            except Exception:
+                pass
 
-            if "price" in node and str(node.get("@type", "")).lower() in ("offer", "aggregateoffer", "product"):
-                price = parse_price_string(node.get("price"))
-                if price is not None:
-                    return price
-    return None
-
-
-def _extract_from_meta(soup: BeautifulSoup) -> float | None:
-    meta_queries = [
-        ("property", "product:price:amount"),
-        ("property", "og:price:amount"),
-        ("name", "twitter:data1"),
-        ("itemprop", "price"),
-    ]
-    for attr_name, attr_val in meta_queries:
-        tag = soup.find("meta", attrs={attr_name: attr_val})
-        if tag and tag.get("content"):
-            price = parse_price_string(tag.get("content"))
-            if price is not None:
-                return price
-    return None
+        deals.append(
+            {
+                "guid": guid,
+                "title": title,
+                "link": link,
+                "price": parse_price_number(price_text),
+                "price_text": price_text,
+                "store": store,
+                "category": (item.findtext("category") or "").strip() or None,
+                "temperature": temp,
+                "image_url": image_url,
+                "published_at": pub_iso,
+            }
+        )
+    return deals
 
 
-def extract_price_from_html(html: str, url: str, store: str | None = None) -> float | None:
-    soup = BeautifulSoup(html, "html.parser")
+def parse_watch_item(row: dict[str, Any]) -> dict[str, Any]:
+    category = str(row.get("category") or "todas").strip().lower() or "todas"
+    min_temp = int(row.get("min_temp") or 100)
+    store_raw = str(row.get("store") or "")
+    if store_raw.startswith("chollometro:"):
+        parts = store_raw.replace("chollometro:", "", 1).split("|")
+        if parts[0] and category == "todas":
+            category = parts[0].strip().lower()
+        if len(parts) > 1 and not row.get("min_temp"):
+            try:
+                min_temp = int(parts[1])
+            except ValueError:
+                pass
 
-    # 1. JSON-LD estructurado
-    price = _extract_from_json_ld(soup)
-    if price is not None:
-        return price
-
-    # 2. Meta tags estándar
-    price = _extract_from_meta(soup)
-    if price is not None:
-        return price
-
-    # 3. Selectores específicos por tienda
-    domain_hint = (store or urlparse(url).netloc).lower()
-    for store_key, selectors in STORE_SELECTORS.items():
-        if store_key in domain_hint:
-            for selector in selectors:
-                for el in soup.select(selector):
-                    candidate = el.get("content") or el.get("data-price") or el.get_text(" ", strip=True)
-                    price = parse_price_string(candidate)
-                    if price is not None:
-                        return price
-
-    # 4. Selectores genéricos
-    for selector in GENERIC_SELECTORS:
-        for el in soup.select(selector):
-            candidate = el.get("content") or el.get("data-price") or el.get_text(" ", strip=True)
-            price = parse_price_string(candidate)
-            if price is not None:
-                return price
-
-    return None
-
-
-def is_blocked_response(response: httpx.Response) -> bool:
-    if response.status_code in (403, 429, 503):
-        return True
-    lower_body = response.text[:4000].lower()
-    markers = ("captcha", "robot check", "are you a human", "cloudflare", "access denied")
-    return any(marker in lower_body for marker in markers)
+    raw_target = row.get("target_price")
+    max_price = float(raw_target) if raw_target is not None and 0 < float(raw_target) < 90_000 else None
+    return {
+        "id": row["id"],
+        "query": str(row["product_name"]).strip(),
+        "category": category,
+        "max_price": max_price,
+        "min_temp": min_temp,
+    }
 
 
 def check_prices() -> int:
     supabase = get_supabase()
-    res = supabase.table("price_radar").select("*").eq("active", True).execute()
-    items = res.data or []
-
+    items = supabase.table("price_radar").select("*").eq("active", True).execute().data or []
     if not items:
-        logger.info("No hay productos activos en price_radar.")
+        logger.info("No hay productos o categorías activas en price_radar.")
         return 0
 
-    logger.info("Comprobando %d productos en price_radar...", len(items))
-    notified_count = 0
+    watches = [parse_watch_item(r) for r in items if r.get("product_name")]
+    feed_urls = {
+        "https://www.chollometro.com/rss/populares",
+        "https://www.chollometro.com/rss/nuevos",
+    }
+    for w in watches:
+        slug = CATEGORY_SLUGS.get(w["category"])
+        if slug:
+            feed_urls.add(f"https://www.chollometro.com/rss/categorias/{slug}")
 
+    dedup: dict[str, dict[str, Any]] = {}
     with httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=httpx.Timeout(18.0, connect=8.0)) as client:
-        for item in items:
-            item_id = item["id"]
-            name = item["product_name"]
-            url = item["url"]
-            target_price = float(item["target_price"])
-            previous_price = float(item["last_price"]) if item.get("last_price") is not None else None
-            now_iso = datetime.now(timezone.utc).isoformat()
-
-            if "google.com/search" in url:
-                logger.info("Omitiendo '%s': tiene URL de búsqueda genérica (%s). Edita la URL exacta en la PWA.", name, url)
-                supabase.table("price_radar").update({"last_checked_at": now_iso}).eq("id", item_id).execute()
-                continue
-
+        for url in sorted(feed_urls):
             try:
-                response = http_request_with_retry(client, "GET", url, retries=2)
-                if is_blocked_response(response):
-                    logger.warning("Scraping bloqueado para '%s' (HTTP %d). Se omite limpiamente.", name, response.status_code)
-                    supabase.table("price_radar").update({"last_checked_at": now_iso}).eq("id", item_id).execute()
+                resp = http_request_with_retry(client, "GET", url, retries=2)
+                if resp.status_code != 200:
                     continue
-
-                if response.status_code >= 400:
-                    logger.warning("Error HTTP %d leyendo '%s'.", response.status_code, name)
-                    supabase.table("price_radar").update({"last_checked_at": now_iso}).eq("id", item_id).execute()
-                    continue
-
-                current_price = extract_price_from_html(response.text, url, item.get("store"))
-                if current_price is None:
-                    logger.info("No se pudo extraer el precio numérico de '%s' (%s).", name, url)
-                    supabase.table("price_radar").update({"last_checked_at": now_iso}).eq("id", item_id).execute()
-                    continue
-
-                logger.info("'%s': actual=%.2f € | objetivo=%.2f € | anterior=%s", name, current_price, target_price, previous_price)
-                supabase.table("price_radar").update(
-                    {
-                        "last_price": current_price,
-                        "last_checked_at": now_iso,
-                    }
-                ).eq("id", item_id).execute()
-
-                should_notify = (
-                    current_price <= target_price
-                    and (previous_price is None or previous_price > target_price or current_price < previous_price)
-                )
-                if should_notify:
-                    savings = max(0.0, target_price - current_price)
-                    body = f"{name} está a {current_price:.2f} € (objetivo {target_price:.2f} €, -{savings:.2f} €)."
-                    send_push_notification(
-                        title="🏷️ ¡Chollo detectado!",
-                        body=body,
-                        url="./?tab=prices",
-                        tag=f"price-{item_id}",
-                        data={"product_id": item_id, "price": current_price, "product_url": url},
-                    )
-                    notified_count += 1
+                for deal in parse_chollometro_rss(resp.text):
+                    prev = dedup.get(deal["guid"])
+                    if not prev or deal["temperature"] > prev["temperature"]:
+                        dedup[deal["guid"]] = deal
             except Exception as exc:
-                logger.error("Fallo comprobando '%s': %s", name, exc)
+                logger.warning("Error leyendo feed %s: %s", url, exc)
 
-    logger.info("Radar de precios finalizado. Notificaciones disparadas: %d", notified_count)
+        raw_deals = sorted(dedup.values(), key=lambda d: d["temperature"], reverse=True)
+        logger.info("Ofertas únicas leídas de Chollómetro: %d", len(raw_deals))
+        if not raw_deals:
+            return 0
+
+        existing_guids: set[str] = set()
+        deal_findings_available = True
+        try:
+            existing_rows = supabase.table("deal_findings").select("external_guid").order("found_at", desc=True).limit(250).execute().data or []
+            existing_guids = {str(r["external_guid"]) for r in existing_rows if r.get("external_guid")}
+        except Exception:
+            deal_findings_available = False
+
+        compact_pool = [
+            {
+                "idx": idx,
+                "title": d["title"],
+                "price": d["price_text"] or (f"{d['price']}€" if d["price"] else None),
+                "price_num": d["price"],
+                "store": d["store"],
+                "category": d["category"],
+                "temp": d["temperature"],
+            }
+            for idx, d in enumerate(raw_deals[:90])
+        ]
+
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "matches": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "idx": {"type": "NUMBER"},
+                            "watch_id": {"type": "STRING"},
+                            "is_hot": {"type": "BOOLEAN"},
+                            "ai_verdict": {"type": "STRING"},
+                        },
+                        "required": ["idx", "watch_id", "is_hot", "ai_verdict"],
+                    },
+                }
+            },
+            "required": ["matches"],
+        }
+
+        ai_out = call_gemini_json(
+            client,
+            system_prompt=(
+                "Eres un analista de Chollómetro España. Empareja productos/categorías vigilados con las ofertas reales del feed RSS. "
+                "Solo incluye coincidencias claras y reales que cumplan max_price (si se indica) y min_temp. "
+                "En ai_verdict da un veredicto de 1 frase estilo Chollómetro."
+            ),
+            user_payload=json.dumps({"watches": watches, "deals": compact_pool}, ensure_ascii=False),
+            response_schema=schema,
+            temperature=0.15,
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    notified = 0
+    watch_map = {w["id"]: w for w in watches}
+
+    for match in ai_out.get("matches", []):
+        idx = int(match.get("idx", -1))
+        if idx < 0 or idx >= len(raw_deals):
+            continue
+        deal = raw_deals[idx]
+        watch = watch_map.get(match.get("watch_id")) or watches[0]
+
+        if watch["max_price"] and deal["price"] and deal["price"] > watch["max_price"]:
+            continue
+        if deal["temperature"] < watch["min_temp"]:
+            continue
+
+        is_new = deal["guid"] not in existing_guids
+        record = {
+            "radar_id": watch["id"],
+            "external_guid": deal["guid"],
+            "title": deal["title"],
+            "price": deal["price"],
+            "price_text": deal["price_text"],
+            "store": deal["store"],
+            "category": deal["category"],
+            "temperature": deal["temperature"],
+            "url": deal["link"],
+            "image_url": deal["image_url"],
+            "ai_verdict": match.get("ai_verdict"),
+            "is_hot": bool(match.get("is_hot") or deal["temperature"] >= 150),
+            "published_at": deal["published_at"],
+            "found_at": now_iso,
+        }
+
+        if deal_findings_available:
+            try:
+                supabase.table("deal_findings").upsert(record, on_conflict="external_guid").execute()
+            except Exception as exc:
+                logger.debug("No se pudo guardar en deal_findings: %s", exc)
+
+        if deal["price"]:
+            supabase.table("price_radar").update({"last_price": deal["price"], "last_checked_at": now_iso}).eq("id", watch["id"]).execute()
+
+        if is_new:
+            price_label = deal["price_text"] or (f"{deal['price']:.2f}€" if deal["price"] else "Ver oferta")
+            store_label = f" · {deal['store']}" if deal["store"] else ""
+            verdict = match.get("ai_verdict") or ""
+            send_push_notification(
+                title=f"🔥 Chollo {deal['temperature']}° ({watch['query']})",
+                body=f"{deal['title']} — {price_label}{store_label}. {verdict}"[:220],
+                url="./?tab=prices",
+                tag=f"deal-{watch['id']}",
+                data={"url": deal["link"], "temperature": deal["temperature"]},
+            )
+            notified += 1
+
+    for w in watches:
+        supabase.table("price_radar").update({"last_checked_at": now_iso}).eq("id", w["id"]).execute()
+
+    logger.info("Radar Chollómetro completado. Notificaciones enviadas: %d", notified)
     return 0
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     raise SystemExit(check_prices())

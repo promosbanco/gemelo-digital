@@ -16,8 +16,18 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!-- SPLASH DE ARRANQUE PARA EVITAR PARPADEO DEL LOGIN -->
+  <div id="auth-boot" class="auth-boot">
+    <div class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M12 3l2.4 7.2L22 12l-7.6 1.8L12 21l-2.4-7.2L2 12l7.6-1.8L12 3z" />
+      </svg>
+    </div>
+    <span>Restaurando sesión...</span>
+  </div>
+
   <!-- LOGIN ÚNICO -->
-  <section id="login-view" class="login-view">
+  <section id="login-view" class="login-view hidden">
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-mark" aria-hidden="true">
@@ -35,15 +45,19 @@
         Configura <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> en <code>app.js</code>.
       </div>
 
-      <form id="login-form" class="stack-form">
+      <form id="login-form" class="stack-form" method="post" action="javascript:void(0)">
         <div class="field">
           <label for="login-email">Correo electrónico</label>
-          <input id="login-email" type="email" required autocomplete="email" placeholder="migueltaranilla@gmail.com" />
+          <input id="login-email" name="username" type="email" required autocomplete="username" placeholder="migueltaranilla@gmail.com" />
         </div>
         <div class="field">
           <label for="login-password">Contraseña</label>
-          <input id="login-password" type="password" required autocomplete="current-password" placeholder="••••••••" />
+          <input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••" />
         </div>
+        <label class="remember-row">
+          <input id="login-remember" type="checkbox" checked />
+          <span>Mantener sesión iniciada en este dispositivo</span>
+        </label>
         <button id="login-submit" class="btn btn-primary btn-block" type="submit">Entrar</button>
       </form>
       <p id="login-error" class="error-text"></p>
@@ -80,32 +94,51 @@
     </header>
 
     <main id="main-scroll" class="main-content">
-      <!-- PESTAÑA 1: GEMINI CHAT & VOZ -->
+      <!-- PESTAÑA 1: GEMINI CHAT & VOZ + RESUMEN DIARIO -->
       <section id="tab-voice" class="tab-panel chat-panel">
-        <div class="today-strip" id="today-strip">
-          <button type="button" class="summary-chip" data-jump="agenda">
-            <span class="chip-k">Próxima cita</span>
-            <span class="chip-v" id="summary-next-event">Sin eventos</span>
-          </button>
-          <button type="button" class="summary-chip" data-jump="agenda-notes">
-            <span class="chip-k">Notas</span>
-            <span class="chip-v" id="summary-notes-count">0 pendientes</span>
-          </button>
-          <button type="button" class="summary-chip" data-jump="running">
-            <span class="chip-k">Entreno</span>
-            <span class="chip-v" id="summary-next-run">Sin plan</span>
-          </button>
+        <div class="daily-card" id="daily-card">
+          <div class="daily-head">
+            <div>
+              <span class="chip-k">Resumen de hoy</span>
+              <strong id="daily-date-label">Hoy</strong>
+            </div>
+            <div class="btn-group">
+              <button id="daily-briefing-btn" class="btn btn-secondary btn-sm" type="button">✨ Briefing IA</button>
+              <button id="daily-toggle-btn" class="icon-btn" type="button" aria-label="Mostrar u ocultar resumen">▾</button>
+            </div>
+          </div>
+
+          <div class="today-strip" id="today-strip">
+            <button type="button" class="summary-chip" data-jump="agenda">
+              <span class="chip-k">Hoy / Próx.</span>
+              <span class="chip-v" id="summary-next-event">Despejada</span>
+            </button>
+            <button type="button" class="summary-chip" data-jump="agenda-notes">
+              <span class="chip-k">Notas</span>
+              <span class="chip-v" id="summary-notes-count">0 pendientes</span>
+            </button>
+            <button type="button" class="summary-chip" data-jump="running">
+              <span class="chip-k">Entreno</span>
+              <span class="chip-v" id="summary-next-run">Sin plan</span>
+            </button>
+          </div>
+
+          <div id="daily-details" class="daily-details">
+            <div id="daily-events-preview" class="daily-block"></div>
+            <div id="daily-notes-preview" class="daily-block"></div>
+            <div id="daily-briefing-output" class="ai-reason-box hidden"></div>
+          </div>
         </div>
 
         <div id="chat-thread" class="chat-thread" aria-live="polite">
           <div class="chat-welcome">
             <h2>Hola Miguel, ¿qué hacemos hoy?</h2>
-            <p>Pregúntame cualquier cosa o dicta acciones naturales: las guardo en Google Calendar, Notas, Precios, Crypto o Running al instante.</p>
+            <p>Respuestas directas y acciones al instante en Google Calendar, Notas, Chollos, Crypto o tu plan Sub 45.</p>
             <div class="quick-prompts">
-              <button type="button" class="quick-chip" data-prompt="¿Qué tengo pendiente en mi agenda y notas esta semana?">¿Qué tengo esta semana?</button>
+              <button type="button" class="quick-chip" data-prompt="¿Qué tengo que hacer hoy y qué notas tengo pendientes?">¿Qué tengo hoy?</button>
+              <button type="button" class="quick-chip" data-prompt="Dime las pautas exactas de mi próximo entrenamiento para la San Silvestre.">Próximo entreno</button>
               <button type="button" class="quick-chip" data-prompt="Recuérdame mañana a las 10:00 llevar el coche al taller">Agendar cita mañana</button>
-              <button type="button" class="quick-chip" data-prompt="¿Cómo ves mi próximo entrenamiento de running según mis últimas carreras?">Analizar mi running</button>
-              <button type="button" class="quick-chip" data-prompt="Apunta comprar café y avísame si BTC baja de 80000">Nota + alerta BTC</button>
+              <button type="button" class="quick-chip" data-prompt="Avísame de chollos de zapatillas running por menos de 95 euros">Vigilar chollo</button>
             </div>
           </div>
         </div>
@@ -113,14 +146,18 @@
 
       <!-- PESTAÑA 2: AGENDA & NOTAS -->
       <section id="tab-agenda" class="tab-panel hidden">
-        <div class="panel-header-row">
+        <div class="panel-header-row wrap-row">
           <div class="segmented" role="tablist" aria-label="Vista de Agenda o Notas">
             <button type="button" class="seg-btn is-active" data-subtab="calendar">Google Calendar</button>
             <button type="button" class="seg-btn" data-subtab="notes">Notas</button>
           </div>
-          <button id="add-agenda-fab" class="btn btn-primary btn-sm" type="button">+ Evento</button>
-          <button id="add-note-fab" class="btn btn-primary btn-sm hidden" type="button">+ Nota</button>
+          <div class="btn-group">
+            <button id="sync-cal-btn" class="btn btn-secondary btn-sm" type="button">↻ Sync</button>
+            <button id="add-agenda-fab" class="btn btn-primary btn-sm" type="button">+ Evento</button>
+            <button id="add-note-fab" class="btn btn-primary btn-sm hidden" type="button">+ Nota</button>
+          </div>
         </div>
+        <div id="cal-sync-status" class="sync-status-line hidden"></div>
 
         <div id="subpanel-calendar" class="subpanel">
           <div id="agenda-list" class="list-stack"></div>
@@ -138,29 +175,52 @@
         </div>
       </section>
 
-      <!-- PESTAÑA 3: RUNNING (APPLE FITNESS + IA) -->
+      <!-- PESTAÑA 3: RUNNING (SAN SILVESTRE SUB 45 + APPLE FITNESS + IA) -->
       <section id="tab-running" class="tab-panel hidden">
+        <div class="race-banner">
+          <div>
+            <strong>San Silvestre Vallecana · Sub 45:00</strong>
+            <span id="race-countdown-label">2 días/sem (Martes y Domingo) · 4:30–4:32/km</span>
+          </div>
+          <button id="strategy-modal-btn" class="btn btn-secondary btn-sm" type="button">Zonas y Plan 10K</button>
+        </div>
+
         <div class="panel-header-row wrap-row">
           <div class="btn-group">
             <button id="apple-fitness-btn" class="btn btn-secondary btn-sm" type="button">Apple Fitness</button>
-            <button id="adapt-plan-btn" class="btn btn-secondary btn-sm" type="button">Adaptar con IA</button>
+            <button id="adapt-plan-btn" class="btn btn-secondary btn-sm" type="button">✨ Pautas / Adaptar</button>
           </div>
           <button id="add-run-fab" class="btn btn-primary btn-sm" type="button">+ Carrera</button>
         </div>
 
-        <div class="section-label">Próximos entrenamientos</div>
+        <div id="next-workout-guide" class="item-card is-highlight hidden"></div>
+
+        <div class="section-label">Plan semanal (Martes y Domingo)</div>
         <div id="training-plan-list" class="list-stack"></div>
 
-        <div class="section-label">Historial de sesiones</div>
+        <div class="section-label">Historial de carreras</div>
         <div id="running-activities-list" class="list-stack"></div>
       </section>
 
-      <!-- PESTAÑA 4: RADAR DE PRECIOS -->
+      <!-- PESTAÑA 4: CHOLLOS (ESTILO CHOLLÓMETRO) -->
       <section id="tab-prices" class="tab-panel hidden">
-        <div class="panel-header-row">
-          <span class="section-label" style="margin:0;">Productos vigilados</span>
-          <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Vigilar</button>
+        <form id="instant-deal-form" class="instant-deal-bar">
+          <input id="instant-deal-input" type="text" placeholder="Analizar producto o categoría (ej. Garmin, OLED, zapatillas)..." />
+          <button id="instant-deal-btn" class="btn btn-secondary btn-sm" type="submit">Analizar</button>
+        </form>
+
+        <div class="panel-header-row wrap-row">
+          <span class="section-label" style="margin:0;">Rastreo estilo Chollómetro</span>
+          <div class="btn-group">
+            <button id="scan-deals-btn" class="btn btn-secondary btn-sm" type="button">🔥 Buscar chollos</button>
+            <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Vigilar</button>
+          </div>
         </div>
+
+        <div id="deal-tips-box" class="ai-reason-box hidden"></div>
+        <div id="deal-findings-list" class="list-stack"></div>
+
+        <div class="section-label">Productos / categorías vigiladas</div>
         <div id="prices-list" class="list-stack"></div>
       </section>
 
@@ -228,7 +288,7 @@
           <path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4a1 1 0 0 1 1-1h9l7.6 7.6a2 2 0 0 1 0 2.8z" />
           <circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" />
         </svg>
-        <span>Precios</span>
+        <span>Chollos</span>
       </button>
       <button type="button" class="tab-btn" data-tab="crypto">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">

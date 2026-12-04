@@ -1,0 +1,38 @@
+name: Job Resumen Diario Push
+
+on:
+  schedule:
+    - cron: "0 6,7 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: "job-daily-briefing"
+  cancel-in-progress: false
+
+jobs:
+  daily-briefing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Enviar resumen diario por Push
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
+          GOOGLE_CAL_WEBHOOK_URL: ${{ secrets.GOOGLE_CAL_WEBHOOK_URL }}
+          GOOGLE_CAL_WEBHOOK_SECRET: ${{ secrets.GOOGLE_CAL_WEBHOOK_SECRET }}
+          FORCE_FLAG: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+        run: python -m jobs.reminders_and_briefing --mode daily-briefing $FORCE_FLAG

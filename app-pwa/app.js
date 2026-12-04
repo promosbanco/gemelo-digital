@@ -18,18 +18,20 @@ const CONFIG = {
   const TAB_TITLES = {
     voice: "Gemini",
     agenda: "Agenda y Notas",
-    running: "Running & Apple Fitness",
-    prices: "Radar de Precios",
+    running: "San Silvestre Sub 45",
+    prices: "Radar Chollómetro",
     crypto: "Alertas Crypto"
   };
 
   const els = {
+    authBoot: document.getElementById("auth-boot"),
     loginView: document.getElementById("login-view"),
     appShell: document.getElementById("app-shell"),
     configWarning: document.getElementById("config-warning"),
     loginForm: document.getElementById("login-form"),
     loginEmail: document.getElementById("login-email"),
     loginPassword: document.getElementById("login-password"),
+    loginRemember: document.getElementById("login-remember"),
     loginError: document.getElementById("login-error"),
     topbarTitle: document.getElementById("topbar-title"),
     userEmailLabel: document.getElementById("user-email-label"),
@@ -37,6 +39,13 @@ const CONFIG = {
     pushBtn: document.getElementById("push-btn"),
     logoutBtn: document.getElementById("logout-btn"),
     mainScroll: document.getElementById("main-scroll"),
+    dailyDateLabel: document.getElementById("daily-date-label"),
+    dailyBriefingBtn: document.getElementById("daily-briefing-btn"),
+    dailyToggleBtn: document.getElementById("daily-toggle-btn"),
+    dailyDetails: document.getElementById("daily-details"),
+    dailyEventsPreview: document.getElementById("daily-events-preview"),
+    dailyNotesPreview: document.getElementById("daily-notes-preview"),
+    dailyBriefingOutput: document.getElementById("daily-briefing-output"),
     chatThread: document.getElementById("chat-thread"),
     chatComposer: document.getElementById("chat-composer"),
     voiceForm: document.getElementById("voice-form"),
@@ -49,12 +58,22 @@ const CONFIG = {
     summaryNextEvent: document.getElementById("summary-next-event"),
     summaryNotesCount: document.getElementById("summary-notes-count"),
     summaryNextRun: document.getElementById("summary-next-run"),
+    syncCalBtn: document.getElementById("sync-cal-btn"),
+    calSyncStatus: document.getElementById("cal-sync-status"),
     agendaList: document.getElementById("agenda-list"),
     notesList: document.getElementById("notes-list"),
     addAgendaFab: document.getElementById("add-agenda-fab"),
     addNoteFab: document.getElementById("add-note-fab"),
+    raceCountdownLabel: document.getElementById("race-countdown-label"),
+    nextWorkoutGuide: document.getElementById("next-workout-guide"),
     trainingPlanList: document.getElementById("training-plan-list"),
     runningActivitiesList: document.getElementById("running-activities-list"),
+    instantDealForm: document.getElementById("instant-deal-form"),
+    instantDealInput: document.getElementById("instant-deal-input"),
+    instantDealBtn: document.getElementById("instant-deal-btn"),
+    scanDealsBtn: document.getElementById("scan-deals-btn"),
+    dealTipsBox: document.getElementById("deal-tips-box"),
+    dealFindingsList: document.getElementById("deal-findings-list"),
     pricesList: document.getElementById("prices-list"),
     cryptoList: document.getElementById("crypto-list"),
     modalBackdrop: document.getElementById("modal-backdrop"),
@@ -68,9 +87,179 @@ const CONFIG = {
     els.configWarning.classList.remove("hidden");
   }
 
+  // ============================================================================
+  // ALMACENAMIENTO PERSISTENTE MULTI-CAPA PARA iOS PWA (localStorage + IDB + Cookie)
+  // ============================================================================
+  const PROJECT_REF = (() => {
+    try {
+      return new URL(CONFIG.SUPABASE_URL).hostname.split(".")[0] || "gemelo";
+    } catch {
+      return "gemelo";
+    }
+  })();
+  const AUTH_STORAGE_KEY = `sb-${PROJECT_REF}-auth-token`;
+  const SAVED_EMAIL_KEY = "gemelo_saved_email";
+  const CHAT_STORAGE_KEY = "gemelo_chat_history_v2";
+  const DAILY_COLLAPSED_KEY = "gemelo_daily_collapsed";
+  const NEXT_WORKOUT_KEY = "gemelo_next_workout_v2";
+
+  const IDB_NAME = "gemelo_digital_auth_db";
+  const IDB_STORE = "kv";
+
+  function openAuthIdb() {
+    return new Promise((resolve) => {
+      if (!("indexedDB" in window)) {
+        resolve(null);
+        return;
+      }
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbGet(key) {
+    const db = await openAuthIdb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbSet(key, value) {
+    const db = await openAuthIdb();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        if (value === null || value === undefined) {
+          tx.objectStore(IDB_STORE).delete(key);
+        } else {
+          tx.objectStore(IDB_STORE).put(value, key);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  function setBackupCookie(name, value) {
+    try {
+      const secureFlag = window.location.protocol === "https:" ? "; Secure" : "";
+      if (!value) {
+        document.cookie = `${encodeURIComponent(name)}=; Path=/; Max-Age=0; SameSite=Lax${secureFlag}`;
+        return;
+      }
+      const encoded = encodeURIComponent(value);
+      if (encoded.length <= 3600) {
+        document.cookie = `${encodeURIComponent(name)}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secureFlag}`;
+      }
+    } catch {
+      // Ignore cookie write errors
+    }
+  }
+
+  function getBackupCookie(name) {
+    try {
+      const prefix = `${encodeURIComponent(name)}=`;
+      const hit = document.cookie.split("; ").find((row) => row.startsWith(prefix));
+      return hit ? decodeURIComponent(hit.slice(prefix.length)) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const persistentAuthStorage = {
+    getItem(key) {
+      try {
+        return window.localStorage.getItem(key) || getBackupCookie(key);
+      } catch {
+        return getBackupCookie(key);
+      }
+    },
+    setItem(key, value) {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch {
+        // Ignore quota errors
+      }
+      setBackupCookie(key, value);
+      idbSet(key, value);
+    },
+    removeItem(key) {
+      try {
+        window.localStorage.removeItem(key);
+      } catch {
+        // Ignore
+      }
+      setBackupCookie(key, "");
+      idbSet(key, null);
+    }
+  };
+
+  async function restorePersistedAuthBeforeInit() {
+    try {
+      if (navigator.storage && navigator.storage.persist) {
+        navigator.storage.persist().catch(() => {});
+      }
+    } catch {
+      // Ignore
+    }
+
+    let existing = null;
+    try {
+      existing = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    } catch {
+      existing = null;
+    }
+
+    if (!existing) {
+      const fromIdb = await idbGet(AUTH_STORAGE_KEY);
+      const fromCookie = getBackupCookie(AUTH_STORAGE_KEY);
+      const restored = fromIdb || fromCookie;
+      if (restored) {
+        try {
+          window.localStorage.setItem(AUTH_STORAGE_KEY, restored);
+        } catch {
+          // Ignore
+        }
+      }
+    } else {
+      idbSet(AUTH_STORAGE_KEY, existing);
+      setBackupCookie(AUTH_STORAGE_KEY, existing);
+    }
+  }
+
   const supabaseClient =
     window.supabase && isConfigured
-      ? window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY)
+      ? window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
+          auth: {
+            persistSession: true,
+            autoRefreshToken: true,
+            detectSessionInUrl: true,
+            storageKey: AUTH_STORAGE_KEY,
+            storage: persistentAuthStorage
+          }
+        })
       : null;
 
   let currentSession = null;
@@ -78,6 +267,9 @@ const CONFIG = {
   let chatHistory = [];
   let currentAgendaSubtab = "calendar";
   let currentNoteFilter = "all";
+  let lastGoogleSyncAt = 0;
+  let syncInProgress = false;
+  let currentNextWorkout = null;
 
   // Estado de grabación rápida de audio
   let mediaRecorder = null;
@@ -93,7 +285,7 @@ const CONFIG = {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       els.toast.classList.add("hidden");
-    }, 3200);
+    }, 3400);
   }
 
   function escapeHtml(value) {
@@ -165,6 +357,13 @@ const CONFIG = {
     }).format(d);
   }
 
+  function getLocalYmd(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
   function formatPace(secPerKm) {
     const val = Number(secPerKm);
     if (!Number.isFinite(val) || val <= 0) return "—";
@@ -207,21 +406,53 @@ const CONFIG = {
     });
   }
 
+  async function ensureFreshSession() {
+    if (!supabaseClient) return null;
+    const { data } = await supabaseClient.auth.getSession();
+    let session = data?.session || currentSession;
+    if (session && session.expires_at && session.expires_at * 1000 < Date.now() + 90 * 1000) {
+      const { data: refreshed } = await supabaseClient.auth.refreshSession();
+      if (refreshed?.session) session = refreshed.session;
+    }
+    if (session) currentSession = session;
+    return session;
+  }
+
   async function callEdgeFunction(fnName, body) {
-    if (!currentSession) throw new Error("Sesión no iniciada.");
-    const response = await fetch(
-      `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/${fnName}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          apikey: CONFIG.SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${currentSession.access_token}`
-        },
-        body: JSON.stringify(body)
+    let session = await ensureFreshSession();
+    if (!session) throw new Error("Sesión no iniciada.");
+
+    const invoke = async (token) => {
+      const response = await fetch(
+        `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/${fnName}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: CONFIG.SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify(body)
+        }
+      );
+      let data = {};
+      try {
+        data = await response.json();
+      } catch {
+        data = { ok: false, error: `HTTP ${response.status}` };
       }
-    );
-    const data = await response.json();
+      return { response, data };
+    };
+
+    let { response, data } = await invoke(session.access_token);
+    if (response.status === 401 && supabaseClient) {
+      const { data: refreshed } = await supabaseClient.auth.refreshSession();
+      if (refreshed?.session?.access_token) {
+        currentSession = refreshed.session;
+        ({ response, data } = await invoke(refreshed.session.access_token));
+      }
+    }
+
     if (!response.ok || !data.ok) {
       throw new Error(data.error || `HTTP ${response.status}`);
     }
@@ -266,6 +497,10 @@ const CONFIG = {
     els.chatComposer.classList.toggle("hidden", tabName !== "voice");
     els.newChatBtn.classList.toggle("hidden", tabName !== "voice");
     els.mainScroll.scrollTop = 0;
+
+    if (tabName === "agenda" && currentSession) {
+      syncGoogleCalendarAuto({ silent: true });
+    }
   }
 
   function switchAgendaSubtab(subtab) {
@@ -303,33 +538,73 @@ const CONFIG = {
   });
 
   const VALID_TABS = new Set(["voice", "agenda", "running", "prices", "crypto"]);
-  const requestedTab = new URLSearchParams(window.location.search).get("tab");
+  const urlParams = new URLSearchParams(window.location.search);
+  const requestedTab = urlParams.get("tab");
   if (requestedTab && VALID_TABS.has(requestedTab)) {
     switchTab(requestedTab);
   }
 
-  // Autenticación
+  // ============================================================================
+  // AUTENTICACIÓN PERSISTENTE (SIN VOLVER A PEDIR CONTRASEÑA)
+  // ============================================================================
+  try {
+    const savedEmail = window.localStorage.getItem(SAVED_EMAIL_KEY);
+    if (savedEmail && !els.loginEmail.value) {
+      els.loginEmail.value = savedEmail;
+    }
+  } catch {
+    // Ignore
+  }
+
   function setAuthenticatedUI(session) {
     currentSession = session;
     const isLoggedIn = Boolean(session && session.user);
+    if (els.authBoot) els.authBoot.classList.add("hidden");
     els.loginView.classList.toggle("hidden", isLoggedIn);
     els.appShell.classList.toggle("hidden", !isLoggedIn);
 
     if (isLoggedIn) {
-      els.userEmailLabel.textContent = session.user.email || "Conectado";
+      const email = session.user.email || "Conectado";
+      els.userEmailLabel.textContent = email;
+      try {
+        window.localStorage.setItem(SAVED_EMAIL_KEY, email);
+      } catch {
+        // Ignore
+      }
+      restoreSavedChat();
       refreshAllData();
       updatePushButtonState();
+      syncGoogleCalendarAuto({ silent: true });
+      if (urlParams.get("briefing") === "1") {
+        loadAiDailyBriefing({ silentErrors: true });
+      }
     }
   }
 
   async function initAuth() {
-    if (!supabaseClient) return;
+    if (!supabaseClient) {
+      if (els.authBoot) els.authBoot.classList.add("hidden");
+      els.loginView.classList.remove("hidden");
+      return;
+    }
+    await restorePersistedAuthBeforeInit();
     const { data } = await supabaseClient.auth.getSession();
     setAuthenticatedUI(data?.session || null);
 
     supabaseClient.auth.onAuthStateChange((_event, session) => {
       setAuthenticatedUI(session);
     });
+
+    const handleResume = async () => {
+      if (document.visibilityState === "hidden") return;
+      const fresh = await ensureFreshSession();
+      if (fresh && currentSession) {
+        syncGoogleCalendarAuto({ silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("pageshow", handleResume);
+    window.addEventListener("focus", handleResume);
   }
 
   els.loginForm.addEventListener("submit", async (ev) => {
@@ -338,9 +613,24 @@ const CONFIG = {
     els.loginError.textContent = "";
     const email = els.loginEmail.value.trim();
     const password = els.loginPassword.value;
+    const submitBtn = document.getElementById("login-submit");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Entrando...";
+    }
     const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Entrar";
+    }
     if (error) {
       els.loginError.textContent = error.message;
+    } else {
+      try {
+        window.localStorage.setItem(SAVED_EMAIL_KEY, email);
+      } catch {
+        // Ignore
+      }
     }
   });
 
@@ -348,7 +638,9 @@ const CONFIG = {
     if (supabaseClient) await supabaseClient.auth.signOut();
   });
 
-  // Web Push
+  // ============================================================================
+  // WEB PUSH (NOTIFICACIONES + ESTADO DETALLADO)
+  // ============================================================================
   async function updatePushButtonState() {
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
       els.pushBtn.textContent = "Push n/d";
@@ -375,12 +667,46 @@ const CONFIG = {
       const reg = await navigator.serviceWorker.ready;
       const existing = await reg.pushManager.getSubscription();
       if (existing) {
-        const endpoint = existing.endpoint;
-        await existing.unsubscribe();
-        await supabaseClient.from("push_subscriptions").delete().eq("endpoint", endpoint);
-        els.pushBtn.textContent = "Activar Push";
-        els.pushBtn.classList.remove("is-on");
-        showToast("Push desactivado en este dispositivo.");
+        openModal(
+          "Notificaciones Push activas",
+          `
+          <div class="stack-form">
+            <div class="ai-reason-box">
+              <strong>Estado:</strong> Suscrito en este dispositivo.<br>
+              • <strong>08:00</strong> Resumen diario de tu día<br>
+              • <strong>Cada 30 min</strong> Recordatorios de citas y notas<br>
+              • <strong>Cada 3 h</strong> Chollos detectados (Chollómetro)<br>
+              • <strong>Cada 30 min / 6 h</strong> Alertas Crypto y Strava Coach
+            </div>
+            <button id="resync-push-btn" class="btn btn-secondary btn-block" type="button">Refrescar suscripción en Supabase</button>
+            <button id="disable-push-btn" class="btn btn-danger btn-block" type="button">Desactivar Push en este dispositivo</button>
+          </div>
+          `
+        );
+
+        document.getElementById("resync-push-btn").addEventListener("click", async () => {
+          const subJson = existing.toJSON();
+          const { error } = await supabaseClient.from("push_subscriptions").upsert(
+            {
+              endpoint: subJson.endpoint,
+              p256dh: subJson.keys?.p256dh || "",
+              auth: subJson.keys?.auth || ""
+            },
+            { onConflict: "endpoint" }
+          );
+          closeModal();
+          showToast(error ? `Error: ${error.message}` : "Suscripción Push verificada.");
+        });
+
+        document.getElementById("disable-push-btn").addEventListener("click", async () => {
+          const endpoint = existing.endpoint;
+          await existing.unsubscribe();
+          await supabaseClient.from("push_subscriptions").delete().eq("endpoint", endpoint);
+          els.pushBtn.textContent = "Activar Push";
+          els.pushBtn.classList.remove("is-on");
+          closeModal();
+          showToast("Push desactivado en este dispositivo.");
+        });
         return;
       }
 
@@ -415,7 +741,111 @@ const CONFIG = {
   });
 
   // ============================================================================
-  // CHAT CON GEMINI + GRABACIÓN DE VOZ DIRECTA (SIN RETRASOS)
+  // RESUMEN DIARIO EN HOME
+  // ============================================================================
+  function applyDailyCollapsedState() {
+    let collapsed = false;
+    try {
+      collapsed = window.localStorage.getItem(DAILY_COLLAPSED_KEY) === "1";
+    } catch {
+      collapsed = false;
+    }
+    els.dailyDetails.classList.toggle("hidden", collapsed);
+    els.dailyToggleBtn.textContent = collapsed ? "▸" : "▾";
+  }
+
+  applyDailyCollapsedState();
+
+  els.dailyToggleBtn.addEventListener("click", () => {
+    const willCollapse = !els.dailyDetails.classList.contains("hidden");
+    els.dailyDetails.classList.toggle("hidden", willCollapse);
+    els.dailyToggleBtn.textContent = willCollapse ? "▸" : "▾";
+    try {
+      window.localStorage.setItem(DAILY_COLLAPSED_KEY, willCollapse ? "1" : "0");
+    } catch {
+      // Ignore
+    }
+  });
+
+  async function loadAiDailyBriefing({ silentErrors = false } = {}) {
+    els.dailyBriefingBtn.disabled = true;
+    els.dailyBriefingBtn.textContent = "Generando...";
+    els.dailyDetails.classList.remove("hidden");
+    els.dailyToggleBtn.textContent = "▾";
+    try {
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+      const data = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+        mode: "daily_briefing",
+        timezone
+      });
+      els.dailyBriefingOutput.innerHTML = formatSimpleMarkdown(data.briefing_markdown || data.headline || "");
+      els.dailyBriefingOutput.classList.remove("hidden");
+    } catch (err) {
+      if (!silentErrors) showToast(`Error briefing: ${err.message}`);
+    } finally {
+      els.dailyBriefingBtn.disabled = false;
+      els.dailyBriefingBtn.textContent = "✨ Briefing IA";
+    }
+  }
+
+  els.dailyBriefingBtn.addEventListener("click", () => loadAiDailyBriefing());
+
+  function renderDailySummaryPreview(events, notes, plans) {
+    const todayYmd = getLocalYmd();
+    els.dailyDateLabel.textContent = new Intl.DateTimeFormat("es-ES", {
+      weekday: "long",
+      day: "numeric",
+      month: "long"
+    }).format(new Date());
+
+    const todayEvents = (events || []).filter((e) => getLocalYmd(new Date(e.event_date)) === todayYmd);
+    if (todayEvents.length > 0) {
+      els.dailyEventsPreview.innerHTML =
+        `<strong>Citas hoy (${todayEvents.length}):</strong>` +
+        todayEvents
+          .slice(0, 4)
+          .map((e) => `<div class="daily-line">• <strong>${escapeHtml(formatTimeOnly(e.event_date))}</strong> ${escapeHtml(e.title)}</div>`)
+          .join("");
+    } else {
+      els.dailyEventsPreview.innerHTML = `<strong>Citas hoy:</strong> Sin eventos en calendario.`;
+    }
+
+    const pendingNotes = (notes || []).filter((n) => !n.done);
+    if (pendingNotes.length > 0) {
+      els.dailyNotesPreview.innerHTML =
+        `<strong>Pendientes (${pendingNotes.length}):</strong>` +
+        pendingNotes
+          .slice(0, 4)
+          .map(
+            (n) => `
+            <label class="daily-line">
+              <input type="checkbox" data-action="quick-toggle-note" data-id="${escapeHtml(n.id)}" />
+              <span>${escapeHtml(n.content)}</span>
+            </label>`
+          )
+          .join("");
+    } else {
+      els.dailyNotesPreview.innerHTML = `<strong>Pendientes:</strong> Todo al día.`;
+    }
+
+    const nextPlan = (plans || []).find((p) => p.status === "planned" || p.status === "adapted");
+    if (nextPlan) {
+      const isToday = nextPlan.planned_date === todayYmd;
+      const prefix = isToday ? "Entreno HOY" : `Próx (${formatDateOnly(nextPlan.planned_date)})`;
+      els.summaryNextRun.textContent = `${isToday ? "HOY" : formatDateOnly(nextPlan.planned_date)} · ${nextPlan.target_distance_km ?? "?"} km`;
+      els.dailyNotesPreview.innerHTML += `<div class="daily-line">🏃 <strong>${escapeHtml(prefix)}:</strong> ${escapeHtml(nextPlan.session_type)} (${nextPlan.target_distance_km ?? "?"} km)</div>`;
+    }
+  }
+
+  els.dailyNotesPreview.addEventListener("change", async (ev) => {
+    const cb = ev.target.closest("input[data-action='quick-toggle-note']");
+    if (!cb || !supabaseClient) return;
+    await supabaseClient.from("inbox_notes").update({ done: cb.checked }).eq("id", cb.getAttribute("data-id"));
+    await loadAgendaAndNotes();
+  });
+
+  // ============================================================================
+  // CHAT CON GEMINI + GRABACIÓN DE VOZ + HISTORIAL PERSISTENTE
   // ============================================================================
   function scrollChatToBottom() {
     els.mainScroll.scrollTop = els.mainScroll.scrollHeight;
@@ -424,6 +854,14 @@ const CONFIG = {
   function hideWelcomeIfNeeded() {
     const welcome = els.chatThread.querySelector(".chat-welcome");
     if (welcome) welcome.classList.add("hidden");
+  }
+
+  function saveChatHistory() {
+    try {
+      window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatHistory.slice(-16)));
+    } catch {
+      // Ignore
+    }
   }
 
   function appendUserBubble(text) {
@@ -452,14 +890,20 @@ const CONFIG = {
       const calLabel = item.google_synced ? " + Google Cal" : "";
       return `Agenda${calLabel}: ${rec.title || "Evento"}`;
     }
+    if (item.type === "delete_agenda_event") {
+      return `Cita borrada: ${rec.title || "Evento"}`;
+    }
     if (item.type === "price_radar") {
-      return `Radar: ${rec.product_name} (${rec.target_price} €)`;
+      return `Chollo vigilado: ${rec.product_name}`;
     }
     if (item.type === "crypto_alert") {
       return `Crypto: ${rec.symbol} ${rec.condition} ${rec.threshold ?? ""}`;
     }
     if (item.type === "inbox_note") {
       return `Nota [${rec.category || "general"}]`;
+    }
+    if (item.type === "complete_note") {
+      return `Hecha: ${rec.content || "Nota"}`;
     }
     if (item.type === "running_rpe") {
       return item.fallback ? "Nota Running guardada" : "Sensaciones guardadas";
@@ -495,8 +939,30 @@ const CONFIG = {
     scrollChatToBottom();
   }
 
+  function restoreSavedChat() {
+    if (els.chatThread.querySelectorAll(".msg-row").length > 0) return;
+    try {
+      const raw = window.localStorage.getItem(CHAT_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!Array.isArray(saved) || saved.length === 0) return;
+      chatHistory = saved.slice(-16);
+      for (const msg of chatHistory) {
+        if (msg.role === "user") {
+          appendUserBubble(msg.content);
+        } else {
+          const row = appendTypingBubble();
+          renderAiReplyIntoRow(row, { reply: msg.content, executed: msg.executed || [] });
+        }
+      }
+    } catch {
+      chatHistory = [];
+    }
+  }
+
   els.newChatBtn.addEventListener("click", () => {
     chatHistory = [];
+    saveChatHistory();
     els.chatThread.querySelectorAll(".msg-row").forEach((el) => el.remove());
     const welcome = els.chatThread.querySelector(".chat-welcome");
     if (welcome) welcome.classList.remove("hidden");
@@ -509,7 +975,6 @@ const CONFIG = {
     if (prompt) sendToGemini({ text: prompt });
   });
 
-  // Autoajuste del textarea
   els.voiceText.addEventListener("input", () => {
     els.voiceText.style.height = "auto";
     els.voiceText.style.height = `${Math.min(els.voiceText.scrollHeight, 110)}px`;
@@ -538,7 +1003,7 @@ const CONFIG = {
         audioBase64,
         audioMimeType,
         timezone,
-        history: chatHistory.slice(-8)
+        history: chatHistory.slice(-14)
       });
 
       if (data.transcript && !text) {
@@ -548,7 +1013,12 @@ const CONFIG = {
       renderAiReplyIntoRow(typingRow, data);
 
       chatHistory.push({ role: "user", content: data.transcript || displayUserText });
-      chatHistory.push({ role: "assistant", content: data.reply || data.summary || "" });
+      chatHistory.push({
+        role: "assistant",
+        content: data.reply || data.summary || "",
+        executed: data.executed || []
+      });
+      saveChatHistory();
 
       if (Array.isArray(data.executed) && data.executed.length > 0) {
         refreshAllData();
@@ -570,7 +1040,7 @@ const CONFIG = {
     await sendToGemini({ text });
   });
 
-  // Grabación directa de audio con MediaRecorder (ultrarrápida hacia Gemini en iOS/Desktop)
+  // Grabación directa de audio con MediaRecorder
   function cleanupRecordingUI() {
     clearInterval(recInterval);
     recInterval = null;
@@ -668,17 +1138,54 @@ const CONFIG = {
   });
 
   // ============================================================================
-  // AGENDA & NOTAS (SINCRONIZADAS CON GOOGLE CALENDAR)
+  // AGENDA & NOTAS (SINCRONIZACIÓN BIDIRECCIONAL AUTOMÁTICA GOOGLE CALENDAR)
   // ============================================================================
+  async function syncGoogleCalendarAuto({ force = false, silent = false } = {}) {
+    if (!currentSession || syncInProgress) return;
+    if (!force && Date.now() - lastGoogleSyncAt < 5 * 60 * 1000) return;
+
+    syncInProgress = true;
+    els.syncCalBtn.disabled = true;
+    els.syncCalBtn.textContent = "↻ Sinc...";
+    try {
+      const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "sync_from_google" });
+      lastGoogleSyncAt = Date.now();
+      const nowTime = formatTimeOnly(new Date().toISOString());
+
+      if (res.needs_apps_script_update) {
+        els.calSyncStatus.textContent = `Subidos: ${res.pushed_count || 0} · Falta actualizar Apps Script v2 para importar eventos desde Google.`;
+        els.calSyncStatus.classList.remove("hidden");
+        if (!silent) showToast("Actualiza el webhook de Google Apps Script (calendar_webhook.gs) para importar citas.");
+      } else {
+        els.calSyncStatus.textContent = `Google Calendar sincronizado a las ${nowTime} (+${res.pulled_count || 0} importados, ${res.pushed_count || 0} subidos).`;
+        els.calSyncStatus.classList.remove("hidden");
+        if (!silent) showToast("Google Calendar sincronizado.");
+      }
+      await loadAgendaAndNotes();
+    } catch (err) {
+      if (!silent) showToast(`Sync Google Cal: ${err.message}`);
+    } finally {
+      syncInProgress = false;
+      els.syncCalBtn.disabled = false;
+      els.syncCalBtn.textContent = "↻ Sync";
+    }
+  }
+
+  els.syncCalBtn.addEventListener("click", () => syncGoogleCalendarAuto({ force: true, silent: false }));
+
+  let cachedPlans = [];
+
   async function loadAgendaAndNotes() {
     if (!supabaseClient) return;
+    const yesterdayIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
 
     const [agendaRes, notesRes] = await Promise.all([
       supabaseClient
         .from("agenda_events")
         .select("*")
+        .gte("event_date", yesterdayIso)
         .order("event_date", { ascending: true })
-        .limit(40),
+        .limit(50),
       supabaseClient
         .from("inbox_notes")
         .select("*")
@@ -690,20 +1197,20 @@ const CONFIG = {
     const events = agendaRes.data || [];
     const upcomingEvent = events.find((e) => Date.parse(e.event_date) >= Date.now() - 3600 * 1000);
     els.summaryNextEvent.textContent = upcomingEvent
-      ? `${upcomingEvent.title}`
+      ? `${formatTimeOnly(upcomingEvent.event_date)} · ${upcomingEvent.title}`
       : "Despejada";
 
     if (agendaRes.error) {
       els.agendaList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(agendaRes.error.message)}</div>`;
     } else if (events.length === 0) {
-      els.agendaList.innerHTML = '<div class="empty-box">No tienes citas próximas. Pulsa <strong>+ Evento</strong> o pídeselo a Gemini.</div>';
+      els.agendaList.innerHTML = '<div class="empty-box">No tienes citas próximas. Pulsa <strong>+ Evento</strong>, <strong>↻ Sync</strong> o pídeselo a Gemini.</div>';
     } else {
       els.agendaList.innerHTML = events
         .map((evItem) => {
           const parts = formatDateParts(evItem.event_date);
           const calBadge = evItem.synced_google_cal
             ? '<span class="badge badge-success">Google Cal</span>'
-            : '<span class="badge badge-warning">Solo local</span>';
+            : '<span class="badge badge-warning">Pend. sync</span>';
           return `
             <article class="item-card">
               <div class="item-top">
@@ -732,6 +1239,8 @@ const CONFIG = {
     const pendingCount = allNotes.filter((n) => !n.done).length;
     els.summaryNotesCount.textContent = pendingCount === 1 ? "1 pendiente" : `${pendingCount} pendientes`;
 
+    renderDailySummaryPreview(events, allNotes, cachedPlans);
+
     const filteredNotes =
       currentNoteFilter === "all"
         ? allNotes
@@ -753,7 +1262,7 @@ const CONFIG = {
                   <div class="item-title ${note.done ? "note-done" : ""}">${escapeHtml(note.content)}</div>
                   <div class="item-meta">
                     <span class="badge badge-accent">${escapeHtml(note.category || "general")}</span>
-                    ${note.remind_at ? ` · ${escapeHtml(formatDateTime(note.remind_at))}` : ""}
+                    ${note.remind_at ? ` · ⏰ ${escapeHtml(formatDateTime(note.remind_at))}` : ""}
                   </div>
                 </div>
               </div>
@@ -917,11 +1426,56 @@ const CONFIG = {
   });
 
   // ============================================================================
-  // RUNNING (APPLE FITNESS + ENTRENADOR IA GEMINI)
+  // RUNNING (SAN SILVESTRE VALLECANA SUB 45 + ADAPTACIÓN IA)
   // ============================================================================
+  function renderNextWorkoutGuideCard(nextWorkout) {
+    if (!nextWorkout) {
+      els.nextWorkoutGuide.classList.add("hidden");
+      els.nextWorkoutGuide.innerHTML = "";
+      return;
+    }
+    els.nextWorkoutGuide.classList.remove("hidden");
+    els.nextWorkoutGuide.innerHTML = `
+      <div class="item-top">
+        <div>
+          <span class="badge badge-accent">Pautas próximo entreno · ${escapeHtml(formatDateOnly(nextWorkout.planned_date))}</span>
+          <h3 class="item-title" style="margin-top:6px;">${escapeHtml(nextWorkout.session_type)}</h3>
+        </div>
+        <span class="badge badge-success">${escapeHtml(String(nextWorkout.target_distance_km ?? "?"))} km</span>
+      </div>
+      <div class="item-meta">
+        <strong>Calentamiento:</strong> ${escapeHtml(nextWorkout.warmup)}<br>
+        <strong>Bloque principal:</strong> ${escapeHtml(nextWorkout.main_block)}<br>
+        <strong>Enfriamiento:</strong> ${escapeHtml(nextWorkout.cooldown)}
+      </div>
+      <div class="metrics-row">
+        <span class="metric-pill">Ritmo obj.: <strong>${escapeHtml(nextWorkout.target_pace)}</strong></span>
+        <span class="metric-pill">Foco: <strong>${escapeHtml(nextWorkout.key_focus)}</strong></span>
+      </div>
+      ${nextWorkout.adaptation_reason ? `<div class="ai-reason-box"><strong>Criterio Coach IA:</strong> ${escapeHtml(nextWorkout.adaptation_reason)}</div>` : ""}
+    `;
+  }
+
+  try {
+    const savedGuide = window.localStorage.getItem(NEXT_WORKOUT_KEY);
+    if (savedGuide) {
+      currentNextWorkout = JSON.parse(savedGuide);
+      renderNextWorkoutGuideCard(currentNextWorkout);
+    }
+  } catch {
+    currentNextWorkout = null;
+  }
+
+  function updateRaceCountdown() {
+    const raceMs = new Date("2026-12-31T17:30:00+01:00").getTime();
+    const diffDays = Math.max(0, Math.ceil((raceMs - Date.now()) / (24 * 3600 * 1000)));
+    els.raceCountdownLabel.textContent = `2 días/sem (Martes y Domingo) · 4:30–4:32/km · Faltan ${diffDays} días`;
+  }
+
   async function loadRunning() {
     if (!supabaseClient) return;
-    const todayIso = new Date().toISOString().slice(0, 10);
+    updateRaceCountdown();
+    const todayIso = getLocalYmd();
 
     const [planRes, actRes] = await Promise.all([
       supabaseClient
@@ -938,9 +1492,10 @@ const CONFIG = {
     ]);
 
     const plans = planRes.data || [];
+    cachedPlans = plans;
     const nextPlan = plans.find((p) => p.status === "planned" || p.status === "adapted");
     els.summaryNextRun.textContent = nextPlan
-      ? `${nextPlan.session_type} (${nextPlan.target_distance_km ?? "?"} km)`
+      ? `${formatDateOnly(nextPlan.planned_date)} · ${nextPlan.target_distance_km ?? "?"} km`
       : "Sin sesiones";
 
     if (planRes.error) {
@@ -995,7 +1550,7 @@ const CONFIG = {
       els.runningActivitiesList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(actRes.error.message)}</div>`;
     } else if (acts.length === 0) {
       els.runningActivitiesList.innerHTML =
-        '<div class="empty-box">Aún no hay carreras registradas. Pulsa <strong>Apple Fitness</strong> para conectar tu iPhone Watch o <strong>+ Carrera</strong> para añadir una.</div>';
+        '<div class="empty-box">Aún no hay carreras registradas. Pulsa <strong>Apple Fitness</strong> o <strong>+ Carrera</strong> para añadir una.</div>';
     } else {
       const sourceNames = {
         apple_fitness: "Apple Fitness",
@@ -1036,6 +1591,48 @@ const CONFIG = {
     }
   }
 
+  document.getElementById("strategy-modal-btn").addEventListener("click", () => {
+    openModal(
+      "Zonas y Estrategia San Silvestre 10K",
+      `
+      <div class="stack-form">
+        <div class="ai-reason-box">
+          <strong>Referencia:</strong> MM Móstoles 5:01/km (95%) · <strong>Objetivo:</strong> Sub 45:00 (4:30–4:32/km) · <strong>Estructura:</strong> Martes calidad + Domingo tirada larga (~25 km/sem).
+        </div>
+        <div>
+          <strong style="font-size:13px;">Zonas de ritmo</strong>
+          <table class="mini-table">
+            <thead><tr><th>Zona</th><th>Ritmo</th><th>Uso</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Z2 Fácil</strong></td><td>5:30–5:50/km</td><td>Tirada larga, cal/enfr</td></tr>
+              <tr><td><strong>Z3 Controlado</strong></td><td>4:55–5:10/km</td><td>Ritmo MM y progresivos</td></tr>
+              <tr><td><strong>Z4 Umbral</strong></td><td>4:38–4:45/km</td><td>Bloques largos y Tempo</td></tr>
+              <tr><td><strong>Ritmo 10K</strong></td><td>4:30–4:36/km</td><td>Series y carrera</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <strong style="font-size:13px;">Estrategia Km a Km (31 dic)</strong>
+          <table class="mini-table">
+            <thead><tr><th>Tramo</th><th>Plan A (45:15)</th><th>Plan B (44:55)</th></tr></thead>
+            <tbody>
+              <tr><td>Km 1–2 (Salida/falso llano)</td><td>4:38 / 4:35</td><td>4:35 / 4:32</td></tr>
+              <tr><td>Km 3–7 (Bajada y llano)</td><td>4:25–4:28</td><td>4:23–4:26</td></tr>
+              <tr><td>Km 8–9 (Subida Albufera)</td><td>4:36 / 4:44</td><td>4:34 / 4:42</td></tr>
+              <tr><td>Km 10 (Meta a tope)</td><td>4:30 (45:15)</td><td>4:31 (44:55)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="item-meta">
+          <strong>Fuerza (Mié/Jue 25–30 min):</strong> Sentadilla/zancada 3×10, Peso muerto rumano 3×10, Gemelo 3×15, Plancha lateral 3×30s.<br>
+          <strong>Plan B:</strong> Si solo sales 1 día, prioriza Martes. Si juegas pádel en semana de carga, recorta 2–3 km el domingo.<br>
+          <strong>Semáforo:</strong> Verde (&le;3/10) -15–20% Z2 · Ámbar (4–5/10) bici/elíptica · Rojo parar.
+        </div>
+      </div>
+      `
+    );
+  });
+
   document.getElementById("apple-fitness-btn").addEventListener("click", () => {
     const endpoint = `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/${CONFIG.APPLE_HEALTH_FUNCTION}`;
     openModal(
@@ -1043,12 +1640,12 @@ const CONFIG = {
       `
       <div class="stack-form">
         <p class="item-meta" style="margin:0;">
-          Apple no ofrece API web directa fuera del iPhone, pero con la app nativa <strong>Atajos (Shortcuts)</strong> tu Apple Watch enviará cada carrera automáticamente al terminar:
+          Con la app nativa <strong>Atajos (Shortcuts)</strong> tu Apple Watch enviará cada carrera automáticamente al terminar:
         </p>
         <ol class="steps-list">
           <li>Abre <strong>Atajos -> Automatización -> + -> Entreno</strong> (Cuando finalice: <em>Correr</em>, Ejecutar de inmediato).</li>
-          <li>Añade la acción <strong>Buscar muestras de Salud</strong> o <strong>Obtener detalles de Entreno</strong> (Distancia, Duración, FC media).</li>
-          <li>Añade la acción <strong>Obtener contenido de URL</strong> con método <strong>POST</strong> hacia:</li>
+          <li>Añade <strong>Buscar muestras de Salud</strong> o <strong>Obtener detalles de Entreno</strong> (Distancia, Duración, FC media).</li>
+          <li>Añade <strong>Obtener contenido de URL</strong> con método <strong>POST</strong> hacia:</li>
         </ol>
         <div class="code-box" id="af-endpoint-box">${escapeHtml(endpoint)}</div>
         <button id="copy-af-url" class="btn btn-secondary btn-sm" type="button">Copiar URL del webhook</button>
@@ -1077,20 +1674,49 @@ Cuerpo JSON:
     });
   });
 
-  document.getElementById("adapt-plan-btn").addEventListener("click", async (ev) => {
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "Analizando...";
-    try {
-      const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, { mode: "adapt_only" });
-      showToast(res.coach_summary || "Plan actualizado por Gemini.");
-      await loadRunning();
-    } catch (err) {
-      showToast(`Error IA: ${err.message}`);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Adaptar con IA";
-    }
+  document.getElementById("adapt-plan-btn").addEventListener("click", () => {
+    openModal(
+      "Pautas y adaptación del siguiente entreno",
+      `
+      <form id="modal-adapt-form" class="stack-form">
+        <div class="field">
+          <label for="m-adapt-context">¿Alguna novedad o sensación hoy? (opcional)</label>
+          <textarea id="m-adapt-context" rows="3" placeholder="Ej. Ayer jugué pádel / piernas frescas / leve carga en gemelo (2/10) / solo puedo salir un día"></textarea>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Generar pautas y adaptar plan</button>
+      </form>
+      `
+    );
+
+    document.getElementById("modal-adapt-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = ev.target.querySelector("button[type='submit']");
+      btn.disabled = true;
+      btn.textContent = "Analizando...";
+      try {
+        const userContext = document.getElementById("m-adapt-context").value.trim();
+        const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
+          mode: "next_workout",
+          user_context: userContext
+        });
+        if (res.next_workout) {
+          currentNextWorkout = res.next_workout;
+          try {
+            window.localStorage.setItem(NEXT_WORKOUT_KEY, JSON.stringify(currentNextWorkout));
+          } catch {
+            // Ignore
+          }
+          renderNextWorkoutGuideCard(currentNextWorkout);
+        }
+        closeModal();
+        showToast(res.coach_summary || "Pautas actualizadas por Gemini.");
+        await loadRunning();
+      } catch (err) {
+        showToast(`Error IA: ${err.message}`);
+        btn.disabled = false;
+        btn.textContent = "Generar pautas y adaptar plan";
+      }
+    });
   });
 
   document.getElementById("add-run-fab").addEventListener("click", () => {
@@ -1110,17 +1736,17 @@ Cuerpo JSON:
         <div class="field-row">
           <div class="field">
             <label for="m-run-dist">Distancia (km)</label>
-            <input id="m-run-dist" type="number" step="0.01" min="0.1" required placeholder="8.5" />
+            <input id="m-run-dist" type="number" step="0.01" min="0.1" required placeholder="10.0" />
           </div>
           <div class="field">
             <label for="m-run-min">Duración (min)</label>
-            <input id="m-run-min" type="number" step="0.5" min="1" required placeholder="45" />
+            <input id="m-run-min" type="number" step="0.5" min="1" required placeholder="48" />
           </div>
         </div>
         <div class="field-row">
           <div class="field">
             <label for="m-run-hr">FC media (ppm)</label>
-            <input id="m-run-hr" type="number" min="50" max="220" placeholder="148" />
+            <input id="m-run-hr" type="number" min="50" max="220" placeholder="152" />
           </div>
           <div class="field">
             <label for="m-run-elev">Desnivel + (m)</label>
@@ -1129,7 +1755,7 @@ Cuerpo JSON:
         </div>
         <div class="field">
           <label for="m-run-rpe">Sensaciones (opcional)</label>
-          <input id="m-run-rpe" type="text" placeholder="Ej. Piernas algo cargadas al final" />
+          <input id="m-run-rpe" type="text" placeholder="Ej. Ritmo cómodo, piernas bien" />
         </div>
         <button class="btn btn-primary btn-block" type="submit">Guardar y adaptar plan con Gemini</button>
       </form>
@@ -1153,6 +1779,15 @@ Cuerpo JSON:
           source: "apple_fitness",
           adapt_plan: true
         });
+        if (res.next_workout) {
+          currentNextWorkout = res.next_workout;
+          try {
+            window.localStorage.setItem(NEXT_WORKOUT_KEY, JSON.stringify(currentNextWorkout));
+          } catch {
+            // Ignore
+          }
+          renderNextWorkoutGuideCard(currentNextWorkout);
+        }
         closeModal();
         showToast(res.coach_summary || "Entreno registrado.");
         await loadRunning();
@@ -1202,48 +1837,121 @@ Cuerpo JSON:
   });
 
   // ============================================================================
-  // RADAR DE PRECIOS
+  // CHOLLÓMETRO (PRODUCTO / CATEGORÍA + ANÁLISIS EN VIVO)
   // ============================================================================
-  async function loadPrices() {
-    if (!supabaseClient) return;
-    const { data, error } = await supabaseClient
-      .from("price_radar")
-      .select("*")
-      .order("active", { ascending: false })
-      .order("product_name", { ascending: true });
+  function parseRadarMeta(row) {
+    let category = row.category || "todas";
+    let minTemp = row.min_temp ?? 100;
+    const storeRaw = String(row.store || "");
+    if (storeRaw.startsWith("chollometro:")) {
+      const [catPart, tempPart] = storeRaw.replace("chollometro:", "").split("|");
+      if (catPart && category === "todas") category = catPart;
+      if (tempPart && !row.min_temp) minTemp = Number(tempPart) || 100;
+    }
+    const maxPrice = row.target_price !== null && Number(row.target_price) < 90000 ? Number(row.target_price) : null;
+    return { category, minTemp, maxPrice };
+  }
 
-    if (error) {
-      els.pricesList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(error.message)}</div>`;
+  function renderDealFindings(deals, tips = []) {
+    if (Array.isArray(tips) && tips.length > 0) {
+      els.dealTipsBox.innerHTML = tips.map((t) => `• ${escapeHtml(t)}`).join("<br>");
+      els.dealTipsBox.classList.remove("hidden");
+    } else {
+      els.dealTipsBox.classList.add("hidden");
+    }
+
+    if (!deals || deals.length === 0) {
+      els.dealFindingsList.innerHTML =
+        '<div class="empty-box">Pulsa <strong>🔥 Buscar chollos</strong> o escribe un producto/categoría arriba para analizar Chollómetro al instante.</div>';
       return;
     }
-    if (!data || data.length === 0) {
-      els.pricesList.innerHTML = '<div class="empty-box">No hay productos vigilados. Pulsa <strong>+ Vigilar</strong> o díselo a Gemini.</div>';
+
+    els.dealFindingsList.innerHTML = deals
+      .map((deal) => {
+        const temp = Number(deal.temperature || 0);
+        const tempClass = temp >= 150 ? "temp-pill" : "temp-pill is-warm";
+        const priceLabel = deal.price_text || (deal.price ? `${deal.price} €` : "Ver precio");
+        const imgHtml = deal.image_url
+          ? `<img class="deal-thumb" src="${escapeHtml(sanitizeUrl(deal.image_url))}" alt="" loading="lazy" />`
+          : "";
+        return `
+          <article class="item-card ${deal.is_hot ? "is-highlight" : ""}">
+            <div class="deal-card-row">
+              ${imgHtml}
+              <div style="flex:1; min-width:0;">
+                <div class="item-top">
+                  <h3 class="item-title">${escapeHtml(deal.title)}</h3>
+                  <span class="${tempClass}">🔥 ${temp}°</span>
+                </div>
+                <div class="item-meta">
+                  <strong>${escapeHtml(priceLabel)}</strong>
+                  ${deal.store ? ` · ${escapeHtml(deal.store)}` : ""}
+                  ${deal.category ? ` · <span class="badge badge-accent">${escapeHtml(deal.category)}</span>` : ""}
+                </div>
+              </div>
+            </div>
+            ${deal.ai_verdict ? `<div class="ai-reason-box">${escapeHtml(deal.ai_verdict)}</div>` : ""}
+            <div class="item-actions">
+              <a class="btn btn-primary btn-sm" href="${escapeHtml(sanitizeUrl(deal.url))}" target="_blank" rel="noopener noreferrer">Ver chollo</a>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  async function loadPrices() {
+    if (!supabaseClient) return;
+    const [radarRes, findingsRes] = await Promise.all([
+      supabaseClient
+        .from("price_radar")
+        .select("*")
+        .order("active", { ascending: false })
+        .order("product_name", { ascending: true }),
+      supabaseClient
+        .from("deal_findings")
+        .select("*")
+        .order("found_at", { ascending: false })
+        .limit(12)
+    ]);
+
+    if (!findingsRes.error) {
+      renderDealFindings(findingsRes.data || [], []);
+    } else {
+      renderDealFindings([], []);
+    }
+
+    const data = radarRes.data || [];
+    if (radarRes.error) {
+      els.pricesList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(radarRes.error.message)}</div>`;
+      return;
+    }
+    if (data.length === 0) {
+      els.pricesList.innerHTML = '<div class="empty-box">Sin productos o categorías vigiladas. Pulsa <strong>+ Vigilar</strong> o pídeselo a Gemini.</div>';
       return;
     }
 
     els.pricesList.innerHTML = data
       .map((row) => {
-        const hit = row.last_price !== null && Number(row.last_price) <= Number(row.target_price);
+        const meta = parseRadarMeta(row);
         const badge = !row.active
           ? '<span class="badge badge-warning">Pausado</span>'
-          : hit
-          ? '<span class="badge badge-success">En objetivo</span>'
           : '<span class="badge badge-accent">Vigilando</span>';
         return `
           <article class="item-card">
             <div class="item-top">
               <div>
                 <h3 class="item-title">${escapeHtml(row.product_name)}</h3>
-                <div class="item-meta">${escapeHtml(row.store || "Tienda web")} · Rev: ${escapeHtml(formatDateTime(row.last_checked_at))}</div>
+                <div class="item-meta">Cat: ${escapeHtml(meta.category)} · Temp ≥ ${meta.minTemp}° · Rev: ${escapeHtml(formatDateTime(row.last_checked_at))}</div>
               </div>
               ${badge}
             </div>
             <div class="metrics-row">
-              <span class="metric-pill">Objetivo: <strong>${escapeHtml(row.target_price)} €</strong></span>
-              <span class="metric-pill">Último: <strong>${row.last_price !== null ? `${escapeHtml(row.last_price)} €` : "Pendiente"}</strong></span>
+              <span class="metric-pill">Tope: <strong>${meta.maxPrice ? `${meta.maxPrice} €` : "Sin límite"}</strong></span>
+              <span class="metric-pill">Último chollo: <strong>${row.last_price ? `${row.last_price} €` : "—"}</strong></span>
             </div>
             <div class="item-actions">
-              <a class="btn btn-secondary btn-sm" href="${escapeHtml(sanitizeUrl(row.url))}" target="_blank" rel="noopener noreferrer">Abrir</a>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="scan-one-deal" data-query="${escapeHtml(row.product_name)}" data-cat="${escapeHtml(meta.category)}">Buscar ahora</button>
               <button class="btn btn-secondary btn-sm" type="button" data-action="toggle-price" data-id="${escapeHtml(row.id)}" data-active="${row.active}">
                 ${row.active ? "Pausar" : "Activar"}
               </button>
@@ -1255,28 +1963,67 @@ Cuerpo JSON:
       .join("");
   }
 
+  async function runChollometroScan({ query = null, category = null } = {}) {
+    els.scanDealsBtn.disabled = true;
+    els.instantDealBtn.disabled = true;
+    els.scanDealsBtn.textContent = "Analizando...";
+    try {
+      const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+        mode: "scan_deals",
+        ...(query ? { query } : {}),
+        ...(category ? { category } : {})
+      });
+      renderDealFindings(res.deals || [], res.tips || []);
+      showToast(`Analizados ${res.scanned_total || 0} chollos reales (${(res.deals || []).length} coincidencias).`);
+      if (!query) await loadPrices();
+    } catch (err) {
+      showToast(`Error Chollómetro: ${err.message}`);
+    } finally {
+      els.scanDealsBtn.disabled = false;
+      els.instantDealBtn.disabled = false;
+      els.scanDealsBtn.textContent = "🔥 Buscar chollos";
+    }
+  }
+
+  els.instantDealForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const q = els.instantDealInput.value.trim();
+    if (!q) return;
+    await runChollometroScan({ query: q });
+  });
+
+  els.scanDealsBtn.addEventListener("click", () => runChollometroScan());
+
   document.getElementById("add-price-fab").addEventListener("click", () => {
     openModal(
-      "Vigilar precio",
+      "Vigilar producto o categoría",
       `
       <form id="modal-price-form" class="stack-form">
         <div class="field">
-          <label for="m-price-name">Producto</label>
-          <input id="m-price-name" type="text" required placeholder="Ej. Zapatillas Pegasus 41" />
-        </div>
-        <div class="field">
-          <label for="m-price-url">URL del producto</label>
-          <input id="m-price-url" type="url" required placeholder="https://www.amazon.es/..." />
+          <label for="m-price-name">Producto o categoría a rastrear</label>
+          <input id="m-price-name" type="text" required placeholder="Ej. Garmin Forerunner 265, TV OLED, Zapatillas running" />
         </div>
         <div class="field-row">
           <div class="field">
-            <label for="m-price-target">Precio objetivo (€)</label>
-            <input id="m-price-target" type="number" step="0.01" min="0.01" required placeholder="99.90" />
+            <label for="m-price-cat">Categoría Chollómetro</label>
+            <select id="m-price-cat">
+              <option value="todas">Todas</option>
+              <option value="electronica">Electrónica / Tech</option>
+              <option value="telefonia">Telefonía</option>
+              <option value="moda">Deportes / Moda / Zapatillas</option>
+              <option value="videojuegos">Videojuegos / Gaming</option>
+              <option value="hogar">Hogar y Bricolaje</option>
+              <option value="viajes">Viajes y Ocio</option>
+            </select>
           </div>
           <div class="field">
-            <label for="m-price-store">Tienda (opcional)</label>
-            <input id="m-price-store" type="text" placeholder="Amazon" />
+            <label for="m-price-temp">Temperatura mín. (°)</label>
+            <input id="m-price-temp" type="number" min="0" step="25" value="100" />
           </div>
+        </div>
+        <div class="field">
+          <label for="m-price-target">Precio máximo opcional (€)</label>
+          <input id="m-price-target" type="number" step="1" min="1" placeholder="Opcional (ej. 250)" />
         </div>
         <button class="btn btn-primary btn-block" type="submit">Empezar a vigilar</button>
       </form>
@@ -1285,20 +2032,21 @@ Cuerpo JSON:
 
     document.getElementById("modal-price-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const { error } = await supabaseClient.from("price_radar").insert({
-        product_name: document.getElementById("m-price-name").value.trim(),
-        url: document.getElementById("m-price-url").value.trim(),
-        target_price: Number(document.getElementById("m-price-target").value),
-        store: document.getElementById("m-price-store").value.trim() || null,
-        active: true
-      });
-      if (error) {
-        showToast(`Error: ${error.message}`);
-        return;
+      const rawTarget = document.getElementById("m-price-target").value.trim();
+      try {
+        await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+          mode: "save_price_watch",
+          product_name: document.getElementById("m-price-name").value.trim(),
+          category: document.getElementById("m-price-cat").value,
+          min_temp: Number(document.getElementById("m-price-temp").value) || 100,
+          target_price: rawTarget ? Number(rawTarget) : null
+        });
+        closeModal();
+        showToast("Añadido al radar Chollómetro.");
+        await loadPrices();
+      } catch (err) {
+        showToast(`Error: ${err.message}`);
       }
-      closeModal();
-      showToast("Producto añadido al radar.");
-      await loadPrices();
     });
   });
 
@@ -1307,7 +2055,12 @@ Cuerpo JSON:
     if (!btn || !supabaseClient) return;
     const id = btn.getAttribute("data-id");
     const action = btn.getAttribute("data-action");
-    if (action === "toggle-price") {
+    if (action === "scan-one-deal") {
+      await runChollometroScan({
+        query: btn.getAttribute("data-query"),
+        category: btn.getAttribute("data-cat")
+      });
+    } else if (action === "toggle-price") {
       const current = btn.getAttribute("data-active") === "true";
       await supabaseClient.from("price_radar").update({ active: !current }).eq("id", id);
       await loadPrices();
@@ -1426,7 +2179,8 @@ Cuerpo JSON:
   });
 
   async function refreshAllData() {
-    await Promise.all([loadAgendaAndNotes(), loadRunning(), loadPrices(), loadCrypto()]);
+    await loadRunning();
+    await Promise.all([loadAgendaAndNotes(), loadPrices(), loadCrypto()]);
   }
 
   initAuth();

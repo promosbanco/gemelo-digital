@@ -4,8 +4,9 @@ Monorepo completo **0 €/mes** construido sobre capas gratuitas (Supabase, GitH
 
 - **`web-publica/`**: Generador en Python 3.13 que compila diariamente un único `dist/index.html` autocontenido con estética Microsoft Fluent UI a partir de `published_catalog`.
 - **`app-pwa/`**: PWA privada instalable en iPhone (Safari -> Añadir a pantalla de inicio) con login único, entrada por voz/texto con Gemini y notificaciones Web Push nativas (VAPID).
-- **`supabase/`**: Esquema PostgreSQL con RLS (`schema.sql`) y Edge Function en Deno (`ingest-voice`) con Structured Output de `gemini-3.5-flash-lite`.
-- **`jobs/`**: Automatizaciones periódicas en Python (`price_radar.py`, `crypto_alerts.py`, `strava_coach.py` y `send_push.py`).
+- **`supabase/`**: Esquema PostgreSQL con RLS (`schema.sql` + `migration_v2.sql`) y Edge Functions en Deno (`ingest-voice`, `sync-apple-health`) usando Gemini 3.6 / 3 Flash.
+- **`google-apps-script/`**: Webhook bidireccional `calendar_webhook.gs` (lectura + creación + edición + borrado en Google Calendar).
+- **`jobs/`**: Automatizaciones periódicas en Python (`calendar_sync.py`, `reminders_and_briefing.py`, `price_radar.py`, `crypto_alerts.py`, `strava_coach.py` y `send_push.py`).
 
 ---
 

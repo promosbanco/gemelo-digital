@@ -47,16 +47,46 @@ create trigger trg_published_catalog_updated_at
 create table if not exists public.price_radar (
   id uuid primary key default gen_random_uuid(),
   product_name text not null,
-  url text not null,
-  target_price numeric not null,
+  url text,
+  target_price numeric,
   last_price numeric,
   store text,
+  category text default 'todas',
+  min_temp integer default 100,
   active boolean default true,
   last_checked_at timestamptz
 );
 
 create index if not exists idx_price_radar_active
   on public.price_radar (active, last_checked_at);
+
+-- -----------------------------------------------------------------------------
+-- 2b. deal_findings: Hallazgos estilo Chollómetro vinculados a price_radar
+-- -----------------------------------------------------------------------------
+create table if not exists public.deal_findings (
+  id uuid primary key default gen_random_uuid(),
+  radar_id uuid references public.price_radar(id) on delete cascade,
+  external_guid text unique not null,
+  title text not null,
+  price numeric,
+  price_text text,
+  store text,
+  category text,
+  temperature integer default 0,
+  url text not null,
+  image_url text,
+  ai_verdict text,
+  is_hot boolean default false,
+  published_at timestamptz,
+  found_at timestamptz default now(),
+  notified_at timestamptz
+);
+
+create index if not exists idx_deal_findings_radar_found
+  on public.deal_findings (radar_id, found_at desc);
+
+create index if not exists idx_deal_findings_found_at
+  on public.deal_findings (found_at desc);
 
 -- -----------------------------------------------------------------------------
 -- 3. crypto_alerts: Alertas de criptomonedas
@@ -83,11 +113,16 @@ create table if not exists public.agenda_events (
   notes text,
   synced_google_cal boolean default false,
   google_event_id text,
+  notified_at timestamptz,
   created_at timestamptz default now()
 );
 
 create index if not exists idx_agenda_events_date
   on public.agenda_events (event_date asc);
+
+create unique index if not exists idx_agenda_events_google_event_id
+  on public.agenda_events (google_event_id)
+  where google_event_id is not null;
 
 -- -----------------------------------------------------------------------------
 -- 5. inbox_notes: Bandeja rápida de recordatorios, ideas y notas
@@ -97,6 +132,7 @@ create table if not exists public.inbox_notes (
   content text not null,
   category text default 'general',
   remind_at timestamptz,
+  notified_at timestamptz,
   done boolean default false,
   created_at timestamptz default now()
 );
@@ -167,6 +203,7 @@ create trigger trg_training_plan_updated_at
 
 alter table public.published_catalog enable row level security;
 alter table public.price_radar enable row level security;
+alter table public.deal_findings enable row level security;
 alter table public.crypto_alerts enable row level security;
 alter table public.agenda_events enable row level security;
 alter table public.inbox_notes enable row level security;
@@ -208,6 +245,14 @@ create policy "published_catalog_auth_delete"
 drop policy if exists "price_radar_auth_all" on public.price_radar;
 create policy "price_radar_auth_all"
   on public.price_radar
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "deal_findings_auth_all" on public.deal_findings;
+create policy "deal_findings_auth_all"
+  on public.deal_findings
   for all
   to authenticated
   using (true)
