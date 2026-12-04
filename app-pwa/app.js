@@ -7,7 +7,7 @@ const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v3.3"
+  PWA_VERSION: "v3.4"
 };
 
 (function () {
@@ -553,10 +553,31 @@ const CONFIG = {
       }
     }
 
+    if (response.status === 401) {
+      clearCompactRefreshBackup();
+      if (supabaseClient) await supabaseClient.auth.signOut({ scope: "local" }).catch(() => {});
+      setAuthenticatedUI(null);
+      if (els.loginError) {
+        els.loginError.textContent = "Tu sesión anterior caducó. Inicia sesión de nuevo con tu contraseña actual.";
+      }
+      const authErr = new Error("Sesión caducada. Inicia sesión de nuevo.");
+      authErr.code = "AUTH_EXPIRED";
+      throw authErr;
+    }
+
     if (!response.ok || !data.ok) {
       const rawErr = String(data.error || `HTTP ${response.status}`);
-      if (response.status === 400 && rawErr.includes("Envía 'text' o 'audioBase64'")) {
-        throw new Error("La Edge Function en Supabase sigue en v1. Ejecuta `bash scripts/deploy_supabase.sh` para activar v2.1.");
+      const isLegacyV1 =
+        !data.version &&
+        body &&
+        body.mode &&
+        body.mode !== "assistant" &&
+        response.status === 400 &&
+        rawErr.includes("Envía 'text' o 'audioBase64'");
+      if (isLegacyV1) {
+        const v1Err = new Error("La Edge Function en Supabase sigue en v1. Ejecuta `bash scripts/deploy_supabase.sh` para activar v2.1.");
+        v1Err.code = "EDGE_V1";
+        throw v1Err;
       }
       throw new Error(rawErr);
     }
@@ -826,8 +847,16 @@ const CONFIG = {
       } else {
         els.cloudUpdateBanner.classList.add("hidden");
       }
-    } catch {
-      els.cloudUpdateBanner.textContent = "⚠️ Supabase aún usa v1 (por eso fallan horas/sync) · Toca aquí para desplegar v2.2";
+    } catch (err) {
+      if (err?.code === "AUTH_EXPIRED" || /sesión|401|jwt|expirad/i.test(String(err?.message || ""))) {
+        els.cloudUpdateBanner.classList.add("hidden");
+        return;
+      }
+      if (err?.code === "EDGE_V1") {
+        els.cloudUpdateBanner.textContent = "⚠️ Supabase aún usa v1 · Toca para revisar el diagnóstico";
+      } else {
+        els.cloudUpdateBanner.textContent = "⚠️ No se pudo conectar con Supabase · Toca para reintentar";
+      }
       els.cloudUpdateBanner.classList.remove("hidden");
     }
   }
@@ -850,18 +879,31 @@ const CONFIG = {
       pushActive = false;
     }
 
-    let edgeStatus = { ok: false, version: "v1 (desactualizada)", google_cal_v2: false, has_deal_findings_table: false, has_google_cal_webhook: false };
+    let edgeStatus = {
+      ok: false,
+      version: "Error de conexión",
+      isV1: false,
+      isAuthError: false,
+      google_cal_v2: false,
+      has_deal_findings_table: false,
+      has_google_cal_webhook: false
+    };
     try {
       const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "health" });
       edgeStatus = {
         ok: true,
-        version: res.version || "v2.1",
+        version: res.version || "v2.3",
+        isV1: false,
+        isAuthError: false,
         google_cal_v2: Boolean(res.google_cal_v2),
         has_deal_findings_table: Boolean(res.has_deal_findings_table),
         has_google_cal_webhook: Boolean(res.has_google_cal_webhook)
       };
     } catch (err) {
-      edgeStatus.version = String(err.message || "v1");
+      edgeStatus.version = String(err?.message || "Error de conexión");
+      edgeStatus.isV1 = err?.code === "EDGE_V1";
+      edgeStatus.isAuthError =
+        err?.code === "AUTH_EXPIRED" || /sesión|401|jwt|expirad/i.test(edgeStatus.version);
     }
 
     const row = (label, ok, detail) => `
@@ -872,6 +914,18 @@ const CONFIG = {
     `;
 
     const deployCmd = "bash scripts/deploy_supabase.sh";
+    let actionBlock = "";
+    if (edgeStatus.isV1) {
+      actionBlock = `
+        <div class="code-box">${deployCmd}</div>
+        <button id="copy-deploy-cmd" class="btn btn-primary btn-sm" type="button">Copiar comando de deploy</button>
+      `;
+    } else if (!edgeStatus.ok) {
+      actionBlock = edgeStatus.isAuthError
+        ? `<button id="diag-relogin-btn" class="btn btn-primary btn-sm" type="button">Volver a iniciar sesión</button>`
+        : `<button id="diag-retry-btn" class="btn btn-primary btn-sm" type="button">Reintentar diagnóstico</button>`;
+    }
+
     els.modalBody.innerHTML = `
       <div class="stack-form">
         ${row(`PWA ${CONFIG.PWA_VERSION} & Sesión`, true, "Persistencia triple (localStorage + IndexedDB + Cookie)")}
@@ -879,10 +933,7 @@ const CONFIG = {
         ${row("Google Calendar Webhook v2", edgeStatus.google_cal_v2, edgeStatus.google_cal_v2 ? "Lectura bidireccional activa (doGet + doPost)" : "Pega google-apps-script/calendar_webhook.gs y publica Nueva versión")}
         ${row("Tabla SQL deal_findings", edgeStatus.has_deal_findings_table, edgeStatus.has_deal_findings_table ? "Migración v2 aplicada" : "Ejecuta supabase/migration_v2.sql en Supabase SQL Editor")}
         ${row("Notificaciones Push iOS", pushActive, pushActive ? "Suscripción activa en este dispositivo" : "Pulsa 'Activar Push' en la barra superior")}
-        ${!edgeStatus.ok ? `
-          <div class="code-box">${deployCmd}</div>
-          <button id="copy-deploy-cmd" class="btn btn-primary btn-sm" type="button">Copiar comando de deploy</button>
-        ` : ""}
+        ${actionBlock}
       </div>
     `;
 
@@ -896,6 +947,21 @@ const CONFIG = {
           showToast(deployCmd);
         }
       });
+    }
+
+    const reloginBtn = document.getElementById("diag-relogin-btn");
+    if (reloginBtn) {
+      reloginBtn.addEventListener("click", async () => {
+        clearCompactRefreshBackup();
+        if (supabaseClient) await supabaseClient.auth.signOut({ scope: "local" }).catch(() => {});
+        closeModal();
+        setAuthenticatedUI(null);
+      });
+    }
+
+    const retryBtn = document.getElementById("diag-retry-btn");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => els.diagBtn.click());
     }
   });
 
