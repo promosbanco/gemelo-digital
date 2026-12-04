@@ -7,7 +7,7 @@ const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v4.0"
+  PWA_VERSION: "v4.1"
 };
 
 (function () {
@@ -616,6 +616,8 @@ const CONFIG = {
 
   // Modales Bottom-Sheet
   function openModal(title, htmlContent) {
+    els.modalBody.onclick = null;
+    els.modalBody.onsubmit = null;
     els.modalTitle.textContent = title;
     els.modalBody.innerHTML = htmlContent;
     els.modalBackdrop.classList.remove("hidden");
@@ -623,6 +625,8 @@ const CONFIG = {
 
   function closeModal() {
     els.modalBackdrop.classList.add("hidden");
+    els.modalBody.onclick = null;
+    els.modalBody.onsubmit = null;
     els.modalBody.innerHTML = "";
   }
 
@@ -1309,87 +1313,384 @@ const CONFIG = {
     els.globalSearchBtn.addEventListener("click", openGlobalSearchModal);
   }
 
-  async function openIosShortcutsModal() {
-    openModal("Atajos iOS y Piloto Automático", '<div class="empty-box">Cargando configuración segura...</div>');
+  async function openIosShortcutsModal(initialTab = "running") {
+    let activeScTab = typeof initialTab === "string" ? initialTab : "running";
+    openModal("Conectar iPhone y Atajos", '<div class="empty-box">Cargando URLs listas para usar...</div>');
     try {
       const [cfg, health] = await Promise.all([
         callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "shortcut_config" }),
         callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "health" }).catch(() => ({}))
       ]);
-      const secret = cfg.secret || "(Sin configurar APPLE_HEALTH_SECRET)";
-      const ingestUrl = cfg.ingest_url || `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/ingest-voice`;
-      const healthUrl = cfg.health_url || `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/sync-apple-health`;
-      const copyHelper = async (val, label) => {
+      const healthUrlReady =
+        cfg.health_url_ready ||
+        cfg.health_url ||
+        `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/${CONFIG.APPLE_HEALTH_FUNCTION}`;
+      const ingestUrlReady =
+        cfg.ingest_url_ready ||
+        cfg.ingest_url ||
+        `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/${CONFIG.EDGE_FUNCTION_NAME}`;
+
+      const copyText = async (val, label) => {
         try {
           await navigator.clipboard.writeText(val);
-          showToast(`${label} copiado.`);
+          showToast(`${label} copiado. Pégalo en Atajos.`);
         } catch {
           showToast(val);
         }
       };
 
-      els.modalBody.innerHTML = `
-        <div class="stack-form">
-          <div class="ai-reason-box">
-            <strong>Tu clave privada para Atajos iOS (Header: <code>x-ios-shortcut-secret</code>):</strong>
-            <div class="code-box" style="margin-top:6px;">${escapeHtml(secret)}</div>
-            <div class="btn-group" style="margin-top:6px; flex-wrap:wrap;">
-              <button id="sc-copy-secret" class="btn btn-primary btn-sm" type="button">Copiar Secreto</button>
-              <button id="sc-copy-ingest" class="btn btn-secondary btn-sm" type="button">URL Voz/Siri</button>
-              <button id="sc-copy-health" class="btn btn-secondary btn-sm" type="button">URL Salud/Running</button>
-            </div>
-          </div>
-
-          <div class="shortcut-recipe">
-            <strong>1. Atajo «Oye Siri / Botón de Acción» (Dictado directo)</strong>
-            <ol>
-              <li>En iPhone abre la app <strong>Atajos</strong> → <strong>+</strong>.</li>
-              <li>Añade <strong>Dictar texto</strong> (Español).</li>
-              <li>Añade <strong>Obtener contenido de URL</strong> (POST a <em>URL Voz/Siri</em>).</li>
-              <li>Cabecera: <code>x-ios-shortcut-secret</code> = tu secreto.</li>
-              <li>Cuerpo JSON: <code>{"mode": "ios_shortcut", "text": [Texto dictado]}</code>.</li>
-              <li>Añade <strong>Obtener valor de diccionario</strong> clave <code>spoken_reply</code> → <strong>Leer texto en voz alta</strong>.</li>
-            </ol>
-          </div>
-
-          <div class="shortcut-recipe">
-            <strong>2. Automatización Apple Health (cada noche 22:30)</strong>
-            <ol>
-              <li>App <strong>Atajos</strong> → pestaña <strong>Automatización</strong> → <strong>Momento del día (22:30)</strong>.</li>
-              <li>Lee de Salud: <strong>Pasos</strong>, <strong>Sueño (h)</strong>, <strong>FC en reposo</strong>, <strong>VFC (HRV)</strong> o último entreno.</li>
-              <li>POST a <em>URL Salud/Running</em> con cabecera <code>x-ios-shortcut-secret</code> y JSON: <code>{"mode":"daily_metrics","steps":...,"sleep_hours":...,"resting_hr":...,"hrv_ms":...}</code>.</li>
-            </ol>
-          </div>
-
-          <div class="shortcut-recipe">
-            <strong>3. Hoja de Compartir de iOS (Enlaces, textos, notas)</strong>
-            <ol>
-              <li>Crea un atajo activando <strong>Mostrar en hoja de compartir</strong>.</li>
-              <li>POST a <em>URL Voz/Siri</em> con <code>{"mode":"share_sheet","text":[Entrada del atajo]}</code> y muestra <code>reply</code>.</li>
-            </ol>
-          </div>
-
-          <div class="diag-row">
-            <div>
-              <strong>Gmail Automático (${health.gmail_v3 ? "v3 Activo" : "Pendiente v3"})</strong>
-              <small>${health.gmail_v3 ? "Escanea vuelos, citas, paquetes y facturas." : "Pega google-apps-script/calendar_webhook.gs v3 en Google Apps Script y publica Nueva versión."}</small>
-            </div>
-            <button id="sc-gmail-sync" class="btn btn-secondary btn-sm" type="button">📧 Sincronizar Gmail</button>
-          </div>
-        </div>
+      const fieldRow = (typeLabel, keyName, valueHint) => `
+        <tr>
+          <td><span class="badge badge-accent">${escapeHtml(typeLabel)}</span></td>
+          <td><button type="button" class="sc-copy-pill" data-copy="${escapeHtml(keyName)}" data-label="Clave ${escapeHtml(keyName)}">${escapeHtml(keyName)} 📋</button></td>
+          <td>${valueHint}</td>
+        </tr>
       `;
 
-      document.getElementById("sc-copy-secret")?.addEventListener("click", () => copyHelper(secret, "Secreto"));
-      document.getElementById("sc-copy-ingest")?.addEventListener("click", () => copyHelper(ingestUrl, "URL Voz/Siri"));
-      document.getElementById("sc-copy-health")?.addEventListener("click", () => copyHelper(healthUrl, "URL Salud"));
-      document.getElementById("sc-gmail-sync")?.addEventListener("click", (ev) => syncGmailNow(ev.currentTarget));
+      const runStatusText = cfg.last_apple_run
+        ? `Última carrera Watch: <strong>${escapeHtml(cfg.last_apple_run.name)}</strong> (${Number(cfg.last_apple_run.distance_km).toFixed(2)} km · ${escapeHtml(formatDateOnly(cfg.last_apple_run.activity_date))})`
+        : "Sin carreras recibidas desde Apple Watch todavía.";
+
+      const hm = cfg.last_health_metric;
+      const hmParts = [];
+      if (hm?.steps != null) hmParts.push(`${hm.steps} pasos`);
+      if (hm?.sleep_hours != null) hmParts.push(`${hm.sleep_hours}h sueño`);
+      if (hm?.resting_hr != null) hmParts.push(`${hm.resting_hr} ppm`);
+      if (hm?.weight_kg != null) hmParts.push(`${hm.weight_kg} kg`);
+      const healthStatusText = hm
+        ? `Último registro (${escapeHtml(formatDateOnly(hm.metric_date))}): <strong>${escapeHtml(hmParts.join(" · ") || "Guardado")}</strong>`
+        : "Sin métricas diarias de Apple Health todavía.";
+
+      const renderTabBody = () => {
+        if (activeScTab === "running") {
+          return `
+            <div class="sc-status-pill">
+              <span>${runStatusText}</span>
+              <span class="badge ${cfg.last_apple_run ? "badge-success" : "badge-warning"}">${cfg.last_apple_run ? "Conectado" : "Pendiente"}</span>
+            </div>
+
+            <div class="sc-url-card">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                <strong>Sin cabeceras ni JSON manuales:</strong> esta URL ya lleva tu clave dentro.
+              </div>
+              <div class="btn-group" style="flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="sc-copy-main-url" data-url="${escapeHtml(healthUrlReady)}" data-label="URL Running">📋 Copiar URL Running</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="sc-test-url" data-url="${escapeHtml(healthUrlReady)}">🧪 Probar conexión</button>
+              </div>
+              <div id="sc-test-result" class="item-meta hidden"></div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">1</span>
+              <div>
+                <strong>Crea la automatización automática al correr</strong><br>
+                En iPhone abre <strong>Atajos</strong> → pestaña inferior <strong>Automatización</strong> → <strong>+</strong> → <strong>Entreno</strong> → elige <strong>Correr</strong>, marca <strong>Al finalizar</strong> y <strong>Ejecutar de inmediato</strong> → <em>Nueva automatización vacía</em>.
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">2</span>
+              <div>
+                <strong>Lee tu carrera recién terminada</strong><br>
+                Pulsa <strong>Añadir acción</strong> → busca <strong>Buscar entrenos</strong> → Ordenar por: <strong>Fecha de inicio</strong> (<em>Más reciente primero</em>) → activa <strong>Límite</strong> = <strong>1</strong>.
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">3</span>
+              <div style="width:100%; min-width:0;">
+                <strong>Envíala con campos visuales (sin llaves {})</strong><br>
+                Añade <strong>Obtener contenido de URL</strong> → pega arriba la <strong>URL Running</strong> → toca la flecha <strong>&gt;</strong> → Método: <strong>POST</strong> → Cuerpo: <strong>JSON</strong> → pulsa <strong>+ Añadir nuevo campo</strong> para cada fila (toca cada clave para copiarla):
+                <table class="sc-field-table">
+                  <thead><tr><th>Tipo</th><th>Clave (tocar copia)</th><th>Qué elegir en iPhone</th></tr></thead>
+                  <tbody>
+                    ${fieldRow("Texto", "distance_km", "Toca el hueco → elige <strong>Entrenos</strong> → <strong>Distancia</strong> (vale km o metros)")}
+                    ${fieldRow("Texto", "duration_min", "Toca el hueco → elige <strong>Entrenos</strong> → <strong>Duración</strong> (acepta min o h:mm)")}
+                    ${fieldRow("Texto", "name", "Escribe <code>Carrera Apple Watch</code>")}
+                    ${fieldRow("Texto", "avg_hr", "<em>Opcional:</em> FC media si quieres")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        }
+
+        if (activeScTab === "health") {
+          return `
+            <div class="sc-status-pill">
+              <span>${healthStatusText}</span>
+              <span class="badge ${hm ? "badge-success" : "badge-warning"}">${hm ? "Conectado" : "Pendiente"}</span>
+            </div>
+
+            <div class="sc-url-card">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                <strong>Fácil:</strong> empieza solo con <strong>Pasos</strong> y <strong>Sueño</strong> (el servidor suma las muestras solo aunque vengan separadas o en Español).
+              </div>
+              <div class="btn-group" style="flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="sc-copy-main-url" data-url="${escapeHtml(healthUrlReady)}" data-label="URL Salud">📋 Copiar URL Salud</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="sc-test-url" data-url="${escapeHtml(healthUrlReady)}">🧪 Probar conexión</button>
+              </div>
+              <div id="sc-test-result" class="item-meta hidden"></div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">1</span>
+              <div>
+                <strong>Automatización nocturna (22:30)</strong><br>
+                App <strong>Atajos</strong> → <strong>Automatización</strong> → <strong>+</strong> → <strong>Momento del día</strong> (<strong>22:30</strong>, cada día, <strong>Ejecutar de inmediato</strong>).
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">2</span>
+              <div>
+                <strong>Añade las métricas de Salud que quieras</strong><br>
+                Por cada métrica añade una acción <strong>Buscar muestras de Salud</strong>:<br>
+                • Tipo <strong>Pasos</strong> → Filtro: <em>Fecha de inicio es hoy</em><br>
+                • Tipo <strong>Análisis de sueño</strong> (opcional) → Filtro: <em>Últimos 1 día</em><br>
+                • Tipo <strong>Frecuencia cardíaca en reposo</strong> o <strong>Peso</strong> (opcional) → Orden: <em>Más reciente</em>, Límite <strong>1</strong>.
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">3</span>
+              <div style="width:100%; min-width:0;">
+                <strong>Envíalas sin cabeceras manuales</strong><br>
+                Añade <strong>Obtener contenido de URL</strong> → pega la <strong>URL Salud</strong> → toca <strong>&gt;</strong> → Método: <strong>POST</strong> → Cuerpo: <strong>JSON</strong> → añade estos campos con <strong>+ Añadir nuevo campo</strong>:
+                <table class="sc-field-table">
+                  <thead><tr><th>Tipo</th><th>Clave (tocar copia)</th><th>Valor</th></tr></thead>
+                  <tbody>
+                    ${fieldRow("Texto", "mode", 'Escribe <button type="button" class="sc-copy-pill" data-copy="daily_metrics" data-label="Valor daily_metrics">daily_metrics 📋</button>')}
+                    ${fieldRow("Texto", "steps", "Variable mágica → <strong>Muestras de Salud</strong> (Pasos)")}
+                    ${fieldRow("Texto", "sleep_hours", "<em>Opcional:</em> Variable → <strong>Sueño</strong>")}
+                    ${fieldRow("Texto", "resting_hr", "<em>Opcional:</em> Variable → <strong>FC reposo</strong>")}
+                    ${fieldRow("Texto", "weight_kg", "<em>Opcional:</em> Variable → <strong>Peso</strong>")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <details class="sc-manual-details">
+              <summary>📝 O anota tu salud de hoy aquí en 5 segundos</summary>
+              <form id="sc-manual-health-form" class="stack-form" style="margin-top:10px;">
+                <div class="field-row">
+                  <div class="field"><label for="mh-steps">Pasos</label><input id="mh-steps" type="number" min="0" value="${hm?.steps ?? ""}" placeholder="9500" /></div>
+                  <div class="field"><label for="mh-sleep">Sueño (horas)</label><input id="mh-sleep" type="number" step="0.1" min="0" value="${hm?.sleep_hours ?? ""}" placeholder="7.5" /></div>
+                </div>
+                <div class="field-row">
+                  <div class="field"><label for="mh-hr">FC reposo (ppm)</label><input id="mh-hr" type="number" min="30" value="${hm?.resting_hr ?? ""}" placeholder="52" /></div>
+                  <div class="field"><label for="mh-weight">Peso (kg)</label><input id="mh-weight" type="number" step="0.1" min="30" value="${hm?.weight_kg ?? ""}" placeholder="72.4" /></div>
+                </div>
+                <button class="btn btn-primary btn-sm" type="submit">Guardar métricas de hoy</button>
+              </form>
+            </details>
+          `;
+        }
+
+        if (activeScTab === "siri") {
+          return `
+            <div class="sc-url-card">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                Di <strong>«Oye Siri, Gemelo»</strong> o asígnalo al Botón de Acción del iPhone. Te escucha, guarda todo y te responde hablando.
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="sc-copy-main-url" data-url="${escapeHtml(ingestUrlReady)}" data-label="URL Siri/Voz">📋 Copiar URL Voz / Siri</button>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">1</span>
+              <div>
+                <strong>Crea el atajo «Gemelo»</strong><br>
+                App <strong>Atajos</strong> → <strong>+</strong> → renómbralo arriba como <strong>Gemelo</strong>. Añade la acción <strong>Dictar texto</strong> (Español).
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">2</span>
+              <div style="width:100%; min-width:0;">
+                <strong>Conéctalo con Gemini</strong><br>
+                Añade <strong>Obtener contenido de URL</strong> → pega la <strong>URL Voz / Siri</strong> → toca <strong>&gt;</strong> → Método: <strong>POST</strong> → Cuerpo: <strong>JSON</strong> → añade:
+                <table class="sc-field-table">
+                  <thead><tr><th>Tipo</th><th>Clave (tocar copia)</th><th>Valor</th></tr></thead>
+                  <tbody>
+                    ${fieldRow("Texto", "mode", '<button type="button" class="sc-copy-pill" data-copy="ios_shortcut" data-label="Valor ios_shortcut">ios_shortcut 📋</button>')}
+                    ${fieldRow("Texto", "text", "Toca el hueco → elige <strong>Texto dictado</strong>")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">3</span>
+              <div>
+                <strong>Haz que Siri te responda en voz alta</strong><br>
+                Añade <strong>Obtener valor de diccionario</strong> con clave <button type="button" class="sc-copy-pill" data-copy="spoken_reply" data-label="Clave spoken_reply">spoken_reply 📋</button> en <em>Contenidos de URL</em> → añade <strong>Leer texto en voz alta</strong>.
+              </div>
+            </div>
+          `;
+        }
+
+        if (activeScTab === "share") {
+          return `
+            <div class="sc-url-card">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                Para enviar cualquier enlace (Amazon, Chollómetro, noticia) o texto directamente a tu Gemelo desde el botón <strong>Compartir</strong> de iPhone.
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="sc-copy-main-url" data-url="${escapeHtml(ingestUrlReady)}" data-label="URL Compartir">📋 Copiar URL Compartir</button>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">1</span>
+              <div>
+                <strong>Activa la Hoja de compartir</strong><br>
+                App <strong>Atajos</strong> → <strong>+</strong> → toca la <strong>ⓘ</strong> inferior → activa <strong>Mostrar en hoja de compartir</strong>.
+              </div>
+            </div>
+
+            <div class="sc-step-card">
+              <span class="sc-step-num">2</span>
+              <div style="width:100%; min-width:0;">
+                <strong>Envía lo compartido a Gemini</strong><br>
+                Añade <strong>Obtener contenido de URL</strong> → pega la <strong>URL Compartir</strong> → <strong>POST</strong> → Cuerpo <strong>JSON</strong>:
+                <table class="sc-field-table">
+                  <thead><tr><th>Tipo</th><th>Clave (tocar copia)</th><th>Valor</th></tr></thead>
+                  <tbody>
+                    ${fieldRow("Texto", "mode", '<button type="button" class="sc-copy-pill" data-copy="share_sheet" data-label="Valor share_sheet">share_sheet 📋</button>')}
+                    ${fieldRow("Texto", "text", "Elige <strong>Entrada del atajo</strong>")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="sc-status-pill">
+            <span><strong>Gmail Automático:</strong> ${health.gmail_v3 ? "v3 Activo (vuelos, citas, paquetes y facturas)" : "Falta pegar Apps Script v3 en Google"}</span>
+            <span class="badge ${health.gmail_v3 ? "badge-success" : "badge-warning"}">${health.gmail_v3 ? "Activo" : "Pendiente v3"}</span>
+          </div>
+
+          <div class="btn-group">
+            <button id="sc-gmail-sync" class="btn btn-primary btn-sm" type="button">📧 Sincronizar Gmail ahora</button>
+          </div>
+
+          <div class="sc-step-card">
+            <span class="sc-step-num">1</span>
+            <div>
+              <strong>Cómo activar Gmail v3 (solo 1 vez)</strong><br>
+              Abre <strong>script.google.com</strong> → abre tu proyecto de Gemelo Digital → sustituye <code>Code.gs</code> por el archivo <code>google-apps-script/calendar_webhook.gs</code> del repo → pulsa <strong>Implementar → Administrar implementaciones → Editar (lápiz) → Nueva versión → Implementar</strong> y acepta el permiso de Gmail.
+            </div>
+          </div>
+        `;
+      };
+
+      const paintWizard = () => {
+        const tabs = [
+          { id: "running", label: "🏃 Running" },
+          { id: "health", label: "❤️ Salud" },
+          { id: "siri", label: "🎙️ Siri" },
+          { id: "share", label: "📤 Compartir" },
+          { id: "gmail", label: "📧 Gmail" }
+        ];
+        els.modalBody.innerHTML = `
+          <div class="stack-form">
+            <div class="sc-tabs" id="sc-tabs">
+              ${tabs
+                .map(
+                  (t) =>
+                    `<button type="button" class="sc-tab-btn ${activeScTab === t.id ? "is-active" : ""}" data-sctab="${t.id}">${t.label}</button>`
+                )
+                .join("")}
+            </div>
+            <div id="sc-tab-content" class="stack-form">${renderTabBody()}</div>
+          </div>
+        `;
+      };
+
+      paintWizard();
+
+      els.modalBody.onclick = async (ev) => {
+        const tabBtn = ev.target.closest(".sc-tab-btn");
+        if (tabBtn) {
+          activeScTab = tabBtn.getAttribute("data-sctab") || "running";
+          paintWizard();
+          return;
+        }
+        const copyMain = ev.target.closest("#sc-copy-main-url");
+        if (copyMain) {
+          await copyText(copyMain.getAttribute("data-url"), copyMain.getAttribute("data-label"));
+          return;
+        }
+        const copyPill = ev.target.closest(".sc-copy-pill");
+        if (copyPill) {
+          await copyText(copyPill.getAttribute("data-copy"), copyPill.getAttribute("data-label"));
+          return;
+        }
+        const testBtn = ev.target.closest("#sc-test-url");
+        if (testBtn) {
+          const outEl = document.getElementById("sc-test-result");
+          testBtn.disabled = true;
+          testBtn.textContent = "Probando...";
+          try {
+            const resp = await fetch(testBtn.getAttribute("data-url"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mode: "ping" })
+            });
+            const data = await resp.json();
+            if (resp.ok && data.ok) {
+              outEl.classList.remove("hidden");
+              outEl.style.color = "var(--success)";
+              outEl.textContent = `✓ ${data.spoken_reply || "Conexión perfecta."} (versión ${data.version || ""})`;
+            } else {
+              throw new Error(data.error || `HTTP ${resp.status}`);
+            }
+          } catch (err) {
+            outEl.classList.remove("hidden");
+            outEl.style.color = "var(--danger)";
+            outEl.textContent = `✕ Error: ${err.message}`;
+          } finally {
+            testBtn.disabled = false;
+            testBtn.textContent = "🧪 Probar conexión";
+          }
+          return;
+        }
+        const gmailBtn = ev.target.closest("#sc-gmail-sync");
+        if (gmailBtn) {
+          await syncGmailNow(gmailBtn);
+        }
+      };
+
+      els.modalBody.onsubmit = async (ev) => {
+        if (ev.target.id !== "sc-manual-health-form") return;
+        ev.preventDefault();
+        const btn = ev.target.querySelector("button[type='submit']");
+        btn.disabled = true;
+        btn.textContent = "Guardando...";
+        try {
+          const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
+            mode: "daily_metrics",
+            steps: document.getElementById("mh-steps").value,
+            sleep_hours: document.getElementById("mh-sleep").value,
+            resting_hr: document.getElementById("mh-hr").value,
+            weight_kg: document.getElementById("mh-weight").value,
+            source: "manual_pwa"
+          });
+          showToast(res.spoken_reply || "Métricas de salud guardadas.");
+          await loadRunning();
+          closeModal();
+        } catch (err) {
+          showToast(`Error: ${err.message}`);
+          btn.disabled = false;
+          btn.textContent = "Guardar métricas de hoy";
+        }
+      };
     } catch (err) {
       els.modalBody.innerHTML = `<div class="empty-box">Error: ${escapeHtml(err.message)}</div>`;
     }
   }
 
   if (els.shortcutsBtn) {
-    els.shortcutsBtn.addEventListener("click", openIosShortcutsModal);
+    els.shortcutsBtn.addEventListener("click", () => openIosShortcutsModal("running"));
   }
 
   els.dailyQuickNoteForm.addEventListener("submit", async (ev) => {
@@ -3226,7 +3527,7 @@ const CONFIG = {
     );
   });
 
-  document.getElementById("apple-fitness-btn").addEventListener("click", openIosShortcutsModal);
+  document.getElementById("apple-fitness-btn").addEventListener("click", () => openIosShortcutsModal("running"));
 
   document.getElementById("adapt-plan-btn").addEventListener("click", () => {
     const quickTags = [

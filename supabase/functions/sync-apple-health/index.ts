@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v2.2";
+const EDGE_VERSION = "v2.3";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -69,6 +69,118 @@ function formatError(err: unknown): string {
     return String((err as { message: unknown }).message);
   }
   return JSON.stringify(err);
+}
+
+function parseSpanishNum(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const match = s.match(/[-+]?\d[\d.,]*/);
+  if (!match) return null;
+  let numStr = match[0];
+  if (/^[-+]?\d{1,3}(\.\d{3})+$/.test(numStr)) {
+    numStr = numStr.replace(/\./g, "");
+  } else if (numStr.includes(",") && numStr.includes(".")) {
+    numStr = numStr.lastIndexOf(",") > numStr.lastIndexOf(".")
+      ? numStr.replace(/\./g, "").replace(",", ".")
+      : numStr.replace(/,/g, "");
+  } else if (numStr.includes(",")) {
+    numStr = numStr.replace(",", ".");
+  }
+  const n = Number(numStr);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseMetricList(raw: unknown, agg: "sum" | "avg" | "last"): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const parts = Array.isArray(raw)
+    ? raw
+    : String(raw).split(/[\n;]+/).map((p) => p.trim()).filter(Boolean);
+  const nums = parts.map((p) => parseSpanishNum(p)).filter((n): n is number => n !== null && n >= 0);
+  if (nums.length === 0) return null;
+  if (agg === "sum") return nums.reduce((a, b) => a + b, 0);
+  if (agg === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
+  return nums[nums.length - 1];
+}
+
+function parseDurationTextToSec(text: string): number | null {
+  const s = text.trim();
+  if (!s) return null;
+  const colonMatch = s.match(/^(\d+):([0-5]?\d)(?::([0-5]?\d))?$/);
+  if (colonMatch) {
+    if (colonMatch[3] !== undefined) {
+      return Number(colonMatch[1]) * 3600 + Number(colonMatch[2]) * 60 + Number(colonMatch[3]);
+    }
+    return Number(colonMatch[1]) * 60 + Number(colonMatch[2]);
+  }
+  const hasUnit = /(?:h|hora|horas|min|minuto|minutos|s|seg|segundo|segundos)\b/i.test(s);
+  if (hasUnit) {
+    const hMatch = s.match(/(\d+(?:[.,]\d+)?)\s*(?:h|hora|horas)\b/i);
+    const mMatch = s.match(/(\d+(?:[.,]\d+)?)\s*(?:m|min|minuto|minutos)\b/i);
+    const sMatch = s.match(/(\d+(?:[.,]\d+)?)\s*(?:s|seg|segundo|segundos)\b/i);
+    const h = hMatch ? (parseSpanishNum(hMatch[1]) || 0) : 0;
+    const m = mMatch ? (parseSpanishNum(mMatch[1]) || 0) : 0;
+    const sec = sMatch ? (parseSpanishNum(sMatch[1]) || 0) : 0;
+    const total = Math.round(h * 3600 + m * 60 + sec);
+    if (total > 0) return total;
+  }
+  return null;
+}
+
+function parseSleepHours(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const parts = Array.isArray(raw)
+    ? raw
+    : String(raw).split(/[\n;]+/).map((p) => p.trim()).filter(Boolean);
+  let totalHours = 0;
+  let matchedAny = false;
+  for (const part of parts) {
+    const durSec = parseDurationTextToSec(String(part));
+    if (durSec !== null) {
+      totalHours += durSec / 3600;
+      matchedAny = true;
+    } else {
+      const n = parseSpanishNum(part);
+      if (n !== null && n >= 0) {
+        totalHours += n > 24 && n <= 1440 ? n / 60 : n;
+        matchedAny = true;
+      }
+    }
+  }
+  return matchedAny ? Number(totalHours.toFixed(2)) : null;
+}
+
+function parseDistanceKm(rawKm: unknown, rawM: unknown): number | null {
+  if (rawKm !== undefined && rawKm !== null && String(rawKm).trim() !== "") {
+    const s = String(rawKm).toLowerCase();
+    const n = parseSpanishNum(rawKm);
+    if (n !== null && n > 0) {
+      if ((/\bm(?:etros?)?\b/.test(s) && !s.includes("km")) || n > 150) {
+        return Number((n / 1000).toFixed(3));
+      }
+      return Number(n.toFixed(3));
+    }
+  }
+  if (rawM !== undefined && rawM !== null && String(rawM).trim() !== "") {
+    const n = parseSpanishNum(rawM);
+    if (n !== null && n > 0) return Number((n / 1000).toFixed(3));
+  }
+  return null;
+}
+
+function parseMovingTimeSec(rawSec: unknown, rawMin: unknown): number | null {
+  for (const cand of [rawMin, rawSec]) {
+    if (cand !== undefined && cand !== null && String(cand).trim() !== "") {
+      const parsed = parseDurationTextToSec(String(cand));
+      if (parsed !== null && parsed > 0) return parsed;
+    }
+  }
+  const secNum = parseSpanishNum(rawSec);
+  if (secNum !== null && secNum > 0) return Math.round(secNum);
+  const minNum = parseSpanishNum(rawMin);
+  if (minNum !== null && minNum > 0) return Math.round(minNum * 60);
+  return null;
 }
 
 function formatPace(secPerKm: unknown): string {
@@ -351,10 +463,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "Faltan variables de entorno en Supabase." }, 500);
   }
 
+  const urlSecret = new URL(req.url).searchParams.get("secret")?.trim() || "";
   const incomingSecret = (
     req.headers.get("x-apple-health-secret") ||
     req.headers.get("x-ios-shortcut-secret") ||
-    ""
+    urlSecret
   ).trim();
   const authHeader = req.headers.get("Authorization");
 
@@ -383,6 +496,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "El cuerpo debe ser JSON válido." }, 400);
   }
 
+  if (body.mode === "ping") {
+    return jsonResponse({
+      ok: true,
+      pong: true,
+      spoken_reply: "Conexión con tu Gemelo Digital lista.",
+    });
+  }
+
   if (body.mode === "adapt_only" || body.mode === "next_workout") {
     try {
       const userNotes = typeof body.user_context === "string" ? body.user_context : "";
@@ -393,9 +514,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  const hasWorkoutPayload = Number(body.distance_km) > 0 || Number(body.distance_m) > 0;
+  const parsedIncomingDist = parseDistanceKm(body.distance_km, body.distance_m);
+  const hasWorkoutPayload = parsedIncomingDist !== null && parsedIncomingDist > 0;
   const hasDailyMetricKeys = ["steps", "sleep_hours", "resting_hr", "hrv_ms", "weight_kg", "active_kcal"]
-    .some((k) => body[k] !== undefined && body[k] !== null && body[k] !== "");
+    .some((k) => body[k] !== undefined && body[k] !== null && String(body[k]).trim() !== "");
 
   if (body.mode === "daily_metrics" || (hasDailyMetricKeys && !hasWorkoutPayload)) {
     try {
@@ -410,11 +532,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
         .eq("metric_date", rawMetricDate)
         .maybeSingle();
 
-      const numOrExisting = (key: string, integer = false): number | null => {
+      const metricOrExisting = (key: string, agg: "sum" | "avg" | "last", integer = false): number | null => {
         const raw = body[key];
-        if (raw !== undefined && raw !== null && raw !== "") {
-          const parsed = Number(String(raw).replace(",", "."));
-          if (Number.isFinite(parsed) && parsed >= 0) {
+        if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+          const parsed = key === "sleep_hours" ? parseSleepHours(raw) : parseMetricList(raw, agg);
+          if (parsed !== null && Number.isFinite(parsed) && parsed >= 0) {
             return integer ? Math.round(parsed) : Number(parsed.toFixed(2));
           }
         }
@@ -424,12 +546,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
       const upsertPayload = {
         metric_date: rawMetricDate,
-        steps: numOrExisting("steps", true),
-        sleep_hours: numOrExisting("sleep_hours", false),
-        resting_hr: numOrExisting("resting_hr", false),
-        hrv_ms: numOrExisting("hrv_ms", false),
-        weight_kg: numOrExisting("weight_kg", false),
-        active_kcal: numOrExisting("active_kcal", true),
+        steps: metricOrExisting("steps", "sum", true),
+        sleep_hours: metricOrExisting("sleep_hours", "sum", false),
+        resting_hr: metricOrExisting("resting_hr", "avg", false),
+        hrv_ms: metricOrExisting("hrv_ms", "avg", false),
+        weight_kg: metricOrExisting("weight_kg", "last", false),
+        active_kcal: metricOrExisting("active_kcal", "sum", true),
         notes: typeof body.notes === "string" && body.notes.trim()
           ? body.notes.trim()
           : (existingRow?.notes ?? null),
@@ -471,30 +593,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ? new Date(body.activity_date).toISOString()
       : new Date().toISOString();
 
-    let distanceKm = Number(body.distance_km);
-    if (!Number.isFinite(distanceKm) || distanceKm <= 0) {
-      const distanceMeters = Number(body.distance_m);
-      if (Number.isFinite(distanceMeters) && distanceMeters > 0) {
-        distanceKm = Number((distanceMeters / 1000).toFixed(3));
-      }
-    }
-    if (!Number.isFinite(distanceKm) || distanceKm <= 0) {
+    const distanceKm = parseDistanceKm(body.distance_km, body.distance_m);
+    if (!distanceKm || distanceKm <= 0) {
       return jsonResponse({ ok: false, error: "Falta distance_km (o distance_m) mayor que 0." }, 400);
     }
 
-    let movingTimeSec = Number(body.moving_time_sec);
-    if (!Number.isFinite(movingTimeSec) || movingTimeSec <= 0) {
-      const durationMin = Number(body.duration_min);
-      if (Number.isFinite(durationMin) && durationMin > 0) {
-        movingTimeSec = Math.round(durationMin * 60);
-      }
-    }
-    if (!Number.isFinite(movingTimeSec) || movingTimeSec <= 0) {
+    const movingTimeSec = parseMovingTimeSec(body.moving_time_sec, body.duration_min);
+    if (!movingTimeSec || movingTimeSec <= 0) {
       return jsonResponse({ ok: false, error: "Falta moving_time_sec (o duration_min) mayor que 0." }, 400);
     }
 
-    const avgPaceSecKm = Number.isFinite(Number(body.avg_pace_sec_km)) && Number(body.avg_pace_sec_km) > 0
-      ? Number(body.avg_pace_sec_km)
+    const parsedPace = parseSpanishNum(body.avg_pace_sec_km);
+    const avgPaceSecKm = parsedPace && parsedPace > 0
+      ? parsedPace
       : Number((movingTimeSec / distanceKm).toFixed(2));
 
     const source = typeof body.source === "string" && body.source.trim()
@@ -504,6 +615,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ? body.external_id.trim()
       : `${source}_${rawDate.slice(0, 16)}_${Math.round(distanceKm * 100)}`;
 
+    const avgHrVal = parseSpanishNum(body.avg_hr);
+    const maxHrVal = parseSpanishNum(body.max_hr);
+    const elevVal = parseSpanishNum(body.elevation_gain);
+
     const record = {
       external_id: externalId,
       source,
@@ -512,11 +627,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       distance_km: Number(distanceKm.toFixed(3)),
       moving_time_sec: Math.round(movingTimeSec),
       avg_pace_sec_km: avgPaceSecKm,
-      avg_hr: body.avg_hr !== undefined && body.avg_hr !== null && body.avg_hr !== "" ? Number(body.avg_hr) : null,
-      max_hr: body.max_hr !== undefined && body.max_hr !== null && body.max_hr !== "" ? Number(body.max_hr) : null,
-      elevation_gain: body.elevation_gain !== undefined && body.elevation_gain !== null && body.elevation_gain !== ""
-        ? Number(body.elevation_gain)
-        : null,
+      avg_hr: avgHrVal && avgHrVal > 0 ? Math.round(avgHrVal) : null,
+      max_hr: maxHrVal && maxHrVal > 0 ? Math.round(maxHrVal) : null,
+      elevation_gain: elevVal !== null && elevVal >= 0 ? Math.round(elevVal) : null,
       rpe_notes: typeof body.rpe_notes === "string" && body.rpe_notes.trim() ? body.rpe_notes.trim() : null,
     };
 

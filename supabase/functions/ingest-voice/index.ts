@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v3.0";
+const EDGE_VERSION = "v3.1";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -2331,10 +2331,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "Faltan variables de entorno en la Edge Function." }, 500);
   }
 
+  const urlSecret = new URL(req.url).searchParams.get("secret")?.trim() || "";
   const incomingSecret = (
     req.headers.get("x-ios-shortcut-secret") ||
     req.headers.get("x-apple-health-secret") ||
-    ""
+    urlSecret
   ).trim();
   const authHeader = req.headers.get("Authorization");
 
@@ -2397,11 +2398,31 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ ok: false, error: "Requiere sesión JWT de usuario." }, 403);
     }
     const base = supabaseUrl.replace(/\/$/, "");
+    const qSecret = iosShortcutSecret ? `?secret=${encodeURIComponent(iosShortcutSecret)}` : "";
+    const [lastHealthRes, lastRunRes] = await Promise.all([
+      supabase
+        .from("health_daily_metrics")
+        .select("metric_date, steps, sleep_hours, resting_hr, weight_kg, updated_at")
+        .order("metric_date", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("running_activities")
+        .select("name, activity_date, distance_km, moving_time_sec")
+        .eq("source", "apple_fitness")
+        .order("activity_date", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
     return jsonResponse({
       ok: true,
       secret: iosShortcutSecret,
       ingest_url: `${base}/functions/v1/ingest-voice`,
       health_url: `${base}/functions/v1/sync-apple-health`,
+      ingest_url_ready: `${base}/functions/v1/ingest-voice${qSecret}`,
+      health_url_ready: `${base}/functions/v1/sync-apple-health${qSecret}`,
+      last_health_metric: lastHealthRes.error ? null : lastHealthRes.data ?? null,
+      last_apple_run: lastRunRes.error ? null : lastRunRes.data ?? null,
     });
   }
 
