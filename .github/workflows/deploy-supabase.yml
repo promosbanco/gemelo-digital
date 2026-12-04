@@ -37,11 +37,10 @@ jobs:
           GOOGLE_CAL_WEBHOOK_SECRET: ${{ secrets.GOOGLE_CAL_WEBHOOK_SECRET }}
           APPLE_HEALTH_SECRET: ${{ secrets.APPLE_HEALTH_SECRET }}
         run: |
-          supabase link --project-ref gzjyfandcewujfepuvfe
-          supabase secrets set \
+          supabase secrets set --yes --project-ref gzjyfandcewujfepuvfe \
             GEMINI_API_KEY="$GEMINI_API_KEY" \
             GOOGLE_CAL_WEBHOOK_URL="$GOOGLE_CAL_WEBHOOK_URL" \
             GOOGLE_CAL_WEBHOOK_SECRET="$GOOGLE_CAL_WEBHOOK_SECRET" \
             APPLE_HEALTH_SECRET="$APPLE_HEALTH_SECRET"
-          supabase functions deploy ingest-voice
-          supabase functions deploy sync-apple-health
+          supabase functions deploy ingest-voice --yes --project-ref gzjyfandcewujfepuvfe
+          supabase functions deploy sync-apple-health --yes --project-ref gzjyfandcewujfepuvfe
