@@ -79,6 +79,8 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <button id="global-search-btn" class="icon-btn" type="button" title="Buscar en todo tu Gemelo" aria-label="Buscar">🔍</button>
+        <button id="shortcuts-btn" class="icon-btn" type="button" title="Atajos iOS y Piloto Automático" aria-label="Atajos iOS">⚡</button>
         <button id="new-chat-btn" class="icon-btn" type="button" title="Nuevo chat">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 5v14M5 12h14" stroke-linecap="round" />
@@ -106,28 +108,34 @@
               <strong id="daily-date-label">Hoy</strong>
             </div>
             <div class="btn-group">
-              <button id="daily-briefing-btn" class="btn btn-secondary btn-sm" type="button">✨ Briefing IA</button>
+              <button id="daily-gmail-btn" class="btn btn-secondary btn-sm" type="button" title="Escanear correos importantes en Gmail">📧 Gmail</button>
+              <button id="daily-briefing-btn" class="btn btn-secondary btn-sm" type="button">✨ Briefing</button>
               <button id="daily-toggle-btn" class="icon-btn" type="button" aria-label="Mostrar u ocultar resumen">▾</button>
             </div>
           </div>
 
-          <div class="today-strip" id="today-strip">
+          <div class="today-strip today-strip-4" id="today-strip">
             <button type="button" class="summary-chip" data-jump="agenda">
               <span class="chip-k">Hoy / Próx.</span>
               <span class="chip-v" id="summary-next-event">Despejada</span>
             </button>
             <button type="button" class="summary-chip" data-jump="agenda-notes">
-              <span class="chip-k">Notas</span>
+              <span class="chip-k">Tareas</span>
               <span class="chip-v" id="summary-notes-count">0 pendientes</span>
             </button>
+            <button type="button" class="summary-chip" data-jump="agenda-habits">
+              <span class="chip-k">Hábitos hoy</span>
+              <span class="chip-v" id="summary-habits-count">0/0</span>
+            </button>
             <button type="button" class="summary-chip" data-jump="running">
-              <span class="chip-k">Entreno</span>
+              <span class="chip-k">Entreno / Salud</span>
               <span class="chip-v" id="summary-next-run">Sin plan</span>
             </button>
           </div>
 
           <div id="daily-details" class="daily-details">
             <div id="daily-events-preview" class="daily-block"></div>
+            <div id="daily-habits-strip" class="habits-strip hidden"></div>
             <div id="daily-notes-preview" class="daily-block"></div>
             <form id="daily-quick-note-form" class="inline-quick-form">
               <input id="daily-quick-note-input" type="text" placeholder="+ Añadir tarea rápida para hoy..." />
@@ -151,17 +159,22 @@
         </div>
       </section>
 
-      <!-- PESTAÑA 2: AGENDA & NOTAS -->
+      <!-- PESTAÑA 2: AGENDA, TAREAS, COMPRA, HÁBITOS Y MEMORIA -->
       <section id="tab-agenda" class="tab-panel hidden">
         <div class="panel-header-row wrap-row">
-          <div class="segmented" role="tablist" aria-label="Vista de Agenda o Notas">
-            <button type="button" class="seg-btn is-active" data-subtab="calendar">Google Calendar</button>
-            <button type="button" class="seg-btn" data-subtab="notes">Notas</button>
+          <div class="segmented segmented-scroll" role="tablist" aria-label="Secciones de Agenda y Vida">
+            <button type="button" class="seg-btn is-active" data-subtab="calendar">Calendario</button>
+            <button type="button" class="seg-btn" data-subtab="notes">Tareas</button>
+            <button type="button" class="seg-btn" data-subtab="shopping">Compra</button>
+            <button type="button" class="seg-btn" data-subtab="habits">Hábitos</button>
+            <button type="button" class="seg-btn" data-subtab="memory">Memoria</button>
           </div>
           <div class="btn-group">
             <button id="sync-cal-btn" class="btn btn-secondary btn-sm" type="button">↻ Sync</button>
             <button id="add-agenda-fab" class="btn btn-primary btn-sm" type="button">+ Evento</button>
-            <button id="add-note-fab" class="btn btn-primary btn-sm hidden" type="button">+ Nota</button>
+            <button id="add-note-fab" class="btn btn-primary btn-sm hidden" type="button">+ Tarea</button>
+            <button id="add-habit-fab" class="btn btn-primary btn-sm hidden" type="button">+ Hábito</button>
+            <button id="add-memory-fab" class="btn btn-primary btn-sm hidden" type="button">+ Recuerdo</button>
           </div>
         </div>
         <div id="cal-sync-status" class="sync-status-line hidden"></div>
@@ -207,21 +220,45 @@
 
         <div id="subpanel-notes" class="subpanel hidden">
           <form id="notes-quick-form" class="inline-quick-form" style="margin-bottom:8px;">
-            <input id="notes-quick-input" type="text" placeholder="Añadir nota rápida y pulsar Enter..." />
+            <input id="notes-quick-input" type="text" placeholder="Añadir tarea o nota rápida..." />
             <button class="btn btn-secondary btn-sm" type="submit">+</button>
           </form>
           <div class="filter-row" id="notes-filters">
             <button type="button" class="filter-pill is-active" data-cat="all">Todas</button>
-            <button type="button" class="filter-pill" data-cat="compras">Compras</button>
-            <button type="button" class="filter-pill" data-cat="familia">Familia</button>
+            <button type="button" class="filter-pill" data-cat="today">Hoy</button>
+            <button type="button" class="filter-pill" data-cat="alta">🔥 Alta</button>
             <button type="button" class="filter-pill" data-cat="trabajo">Trabajo</button>
-            <button type="button" class="filter-pill" data-cat="general">General</button>
+            <button type="button" class="filter-pill" data-cat="casa">Casa</button>
+            <button type="button" class="filter-pill" data-cat="familia">Familia</button>
+            <button type="button" class="filter-pill" data-cat="personal">Personal</button>
           </div>
           <div id="notes-list" class="list-stack"></div>
           <div id="notes-done-section" class="hidden" style="margin-top:10px;">
             <button id="toggle-done-notes-btn" class="btn btn-secondary btn-sm" type="button">Ver completadas (0)</button>
             <div id="notes-done-list" class="list-stack hidden" style="margin-top:8px;"></div>
           </div>
+        </div>
+
+        <div id="subpanel-shopping" class="subpanel hidden">
+          <form id="shopping-quick-form" class="inline-quick-form">
+            <input id="shopping-quick-input" type="text" placeholder="Añadir (ej. leche, huevos, avena)..." />
+            <button class="btn btn-primary btn-sm" type="submit">+</button>
+          </form>
+          <div class="panel-header-row" style="margin:6px 0;">
+            <span class="section-label" style="margin:0;">Lista de la compra</span>
+            <button id="shopping-clear-done-btn" class="btn btn-secondary btn-sm hidden" type="button">Limpiar comprados</button>
+          </div>
+          <div id="shopping-list" class="list-stack"></div>
+          <div id="shopping-done-list" class="list-stack" style="margin-top:6px;"></div>
+        </div>
+
+        <div id="subpanel-habits" class="subpanel hidden">
+          <div id="habits-list" class="list-stack"></div>
+        </div>
+
+        <div id="subpanel-memory" class="subpanel hidden">
+          <input id="memory-search-input" class="search-input-compact" type="search" placeholder="Filtrar memoria (tallas, matrícula, familia, pólizas...)" />
+          <div id="memory-list" class="list-stack"></div>
         </div>
       </section>
 
@@ -248,6 +285,7 @@
         </div>
 
         <div id="next-workout-guide" class="item-card is-highlight hidden"></div>
+        <div id="health-metrics-card" class="item-card hidden"></div>
 
         <div class="section-label">Plan semanal (Martes y Domingo)</div>
         <div id="training-plan-list" class="list-stack"></div>

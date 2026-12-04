@@ -1,5 +1,5 @@
 /**
- * Webhook bidireccional de Google Calendar (v2) para Gemelo Digital.
+ * Webhook bidireccional de Google Calendar y Gmail (v3) para Gemelo Digital.
  *
  * Despliegue:
  * 1. Abre https://script.google.com/ y abre tu proyecto del webhook.
@@ -8,8 +8,7 @@
  *    añade `GOOGLE_CAL_WEBHOOK_SECRET` con tu mismo secreto de Supabase/.env
  *    (o sustituye el valor de FALLBACK_SECRET abajo).
  * 4. Implementar -> Administrar implementaciones -> Editar (icono lápiz) ->
- *    Versión: "Nueva versión" -> Implementar.
- *    (Mantén "Ejecutar como: Yo" y "Quién tiene acceso: Cualquier usuario").
+ *    Versión: "Nueva versión" -> Implementar (autorizando Gmail si te lo pide Google).
  */
 
 const FALLBACK_SECRET = "PEGA_AQUI_TU_GOOGLE_CAL_WEBHOOK_SECRET";
@@ -44,7 +43,44 @@ function listCalendarEvents_(daysBack, daysAhead) {
     };
   });
 
-  return { ok: true, version: 2, events: events };
+  return { ok: true, version: 3, events: events };
+}
+
+function scanRecentImportantEmails_(daysBack, maxThreads) {
+  try {
+    const safeDays = Math.min(Math.max(Number(daysBack || 3), 1), 14);
+    const safeMax = Math.min(Math.max(Number(maxThreads || 15), 1), 30);
+    const query = "newer_than:" + safeDays + "d -category:promotions -category:social";
+    const threads = GmailApp.search(query, 0, safeMax);
+    const messages = [];
+
+    for (var i = 0; i < threads.length; i++) {
+      var msgs = threads[i].getMessages();
+      if (!msgs || msgs.length === 0) continue;
+      var msg = msgs[msgs.length - 1];
+      var plain = "";
+      try {
+        plain = (msg.getPlainBody() || "").replace(/\s+/g, " ").trim().slice(0, 700);
+      } catch (bodyErr) {
+        plain = "";
+      }
+      messages.push({
+        messageId: msg.getId(),
+        subject: msg.getSubject() || "(Sin asunto)",
+        from: msg.getFrom() || "",
+        dateIso: msg.getDate().toISOString(),
+        snippet: plain
+      });
+    }
+    return { ok: true, version: 3, messages: messages };
+  } catch (err) {
+    return {
+      ok: false,
+      version: 3,
+      needs_gmail_auth: true,
+      error: "Gmail no autorizado aún en Apps Script. Pega v3 y vuelve a implementar aceptando permisos de Gmail: " + String(err)
+    };
+  }
 }
 
 function doGet(e) {
@@ -63,7 +99,13 @@ function doGet(e) {
     }
 
     if (action === "ping") {
-      return jsonOut_({ ok: true, version: 2 });
+      return jsonOut_({ ok: true, version: 3, gmail: true });
+    }
+
+    if (action === "gmail_scan") {
+      const daysBack = Number(params.daysBack || 3);
+      const maxThreads = Number(params.maxThreads || 15);
+      return jsonOut_(scanRecentImportantEmails_(daysBack, maxThreads));
     }
 
     return jsonOut_({ ok: false, error: "Acción GET no soportada: " + action });
@@ -88,6 +130,12 @@ function doPost(e) {
       const daysBack = Math.min(Math.max(Number(body.daysBack || 1), 0), 30);
       const daysAhead = Math.min(Math.max(Number(body.daysAhead || 30), 1), 90);
       return jsonOut_(listCalendarEvents_(daysBack, daysAhead));
+    }
+
+    if (action === "gmail_scan") {
+      const daysBack = Number(body.daysBack || 3);
+      const maxThreads = Number(body.maxThreads || 15);
+      return jsonOut_(scanRecentImportantEmails_(daysBack, maxThreads));
     }
 
     if (action === "create") {

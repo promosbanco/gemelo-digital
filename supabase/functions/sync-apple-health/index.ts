@@ -1,10 +1,10 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v2.1";
+const EDGE_VERSION = "v2.2";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-apple-health-secret",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-apple-health-secret, x-ios-shortcut-secret",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -166,7 +166,7 @@ async function adaptTrainingPlanWithGemini(
   const fourWeeksAgo = new Date(Date.now() - 28 * 24 * 3600 * 1000).toISOString();
   const { todayStr, daysToRace } = getMadridTodayAndDaysToRace();
 
-  const [actRes, planRes] = await Promise.all([
+  const [actRes, planRes, healthRes] = await Promise.all([
     supabase
       .from("running_activities")
       .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, rpe_notes, source")
@@ -180,10 +180,17 @@ async function adaptTrainingPlanWithGemini(
       .in("status", ["planned", "adapted"])
       .order("planned_date", { ascending: true })
       .limit(9),
+    supabase
+      .from("health_daily_metrics")
+      .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg, active_kcal")
+      .order("metric_date", { ascending: false })
+      .limit(7),
   ]);
 
   if (actRes.error) throw actRes.error;
   if (planRes.error) throw planRes.error;
+
+  const recentHealthMetrics = healthRes.error ? [] : (healthRes.data ?? []);
 
   const recentActivities = (actRes.data ?? []).map((a) => ({
     ...a,
@@ -221,6 +228,7 @@ async function adaptTrainingPlanWithGemini(
     athlete_profile: MIGUEL_SAN_SILVESTRE_PROFILE,
     user_feedback_today: userContextNotes.trim() || "Sin novedades adicionales.",
     recent_4_weeks_activities: recentActivities,
+    recent_health_metrics: recentHealthMetrics,
     upcoming_training_plan: upcomingPlan,
   };
 
@@ -343,7 +351,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "Faltan variables de entorno en Supabase." }, 500);
   }
 
-  const incomingSecret = req.headers.get("x-apple-health-secret")?.trim();
+  const incomingSecret = (
+    req.headers.get("x-apple-health-secret") ||
+    req.headers.get("x-ios-shortcut-secret") ||
+    ""
+  ).trim();
   const authHeader = req.headers.get("Authorization");
 
   let supabase: SupabaseClient;
@@ -376,6 +388,79 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const userNotes = typeof body.user_context === "string" ? body.user_context : "";
       const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, userNotes);
       return jsonResponse({ ok: true, ...coach });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  const hasWorkoutPayload = Number(body.distance_km) > 0 || Number(body.distance_m) > 0;
+  const hasDailyMetricKeys = ["steps", "sleep_hours", "resting_hr", "hrv_ms", "weight_kg", "active_kcal"]
+    .some((k) => body[k] !== undefined && body[k] !== null && body[k] !== "");
+
+  if (body.mode === "daily_metrics" || (hasDailyMetricKeys && !hasWorkoutPayload)) {
+    try {
+      const { todayStr } = getMadridTodayAndDaysToRace();
+      const rawMetricDate = typeof body.metric_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.metric_date.trim())
+        ? body.metric_date.trim()
+        : todayStr;
+
+      const { data: existingRow } = await supabase
+        .from("health_daily_metrics")
+        .select("*")
+        .eq("metric_date", rawMetricDate)
+        .maybeSingle();
+
+      const numOrExisting = (key: string, integer = false): number | null => {
+        const raw = body[key];
+        if (raw !== undefined && raw !== null && raw !== "") {
+          const parsed = Number(String(raw).replace(",", "."));
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            return integer ? Math.round(parsed) : Number(parsed.toFixed(2));
+          }
+        }
+        const prev = existingRow ? (existingRow as Record<string, unknown>)[key] : null;
+        return prev !== undefined && prev !== null ? Number(prev) : null;
+      };
+
+      const upsertPayload = {
+        metric_date: rawMetricDate,
+        steps: numOrExisting("steps", true),
+        sleep_hours: numOrExisting("sleep_hours", false),
+        resting_hr: numOrExisting("resting_hr", false),
+        hrv_ms: numOrExisting("hrv_ms", false),
+        weight_kg: numOrExisting("weight_kg", false),
+        active_kcal: numOrExisting("active_kcal", true),
+        notes: typeof body.notes === "string" && body.notes.trim()
+          ? body.notes.trim()
+          : (existingRow?.notes ?? null),
+        source: typeof body.source === "string" && body.source.trim()
+          ? body.source.trim()
+          : "ios_shortcut",
+      };
+
+      const { data: savedRow, error: metricErr } = await supabase
+        .from("health_daily_metrics")
+        .upsert(upsertPayload, { onConflict: "metric_date" })
+        .select("*")
+        .single();
+      if (metricErr) throw metricErr;
+
+      const summaryParts: string[] = [];
+      if (savedRow.steps !== null) summaryParts.push(`${savedRow.steps} pasos`);
+      if (savedRow.sleep_hours !== null) summaryParts.push(`${savedRow.sleep_hours} horas de sueño`);
+      if (savedRow.resting_hr !== null) summaryParts.push(`${savedRow.resting_hr} ppm en reposo`);
+      if (savedRow.hrv_ms !== null) summaryParts.push(`${savedRow.hrv_ms} ms de variabilidad`);
+      if (savedRow.weight_kg !== null) summaryParts.push(`${savedRow.weight_kg} kg`);
+
+      const spokenReply = summaryParts.length > 0
+        ? `Métricas de salud guardadas para ${rawMetricDate}: ${summaryParts.join(", ")}.`
+        : `Métricas de salud actualizadas para ${rawMetricDate}.`;
+
+      return jsonResponse({
+        ok: true,
+        metrics: savedRow,
+        spoken_reply: spokenReply,
+      });
     } catch (err) {
       return jsonResponse({ ok: false, error: formatError(err) }, 500);
     }

@@ -1,10 +1,10 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v2.3";
+const EDGE_VERSION = "v3.0";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-ios-shortcut-secret, x-apple-health-secret",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -85,9 +85,16 @@ interface IngestAction {
     | "inbox_note"
     | "complete_note"
     | "running_rpe"
-    | "log_run";
+    | "log_run"
+    | "save_memory"
+    | "delete_memory"
+    | "shopping_item"
+    | "complete_habit"
+    | "create_habit";
   event_id?: string;
   note_id?: string;
+  memory_id?: string;
+  habit_id?: string;
   title?: string;
   date_local?: string;
   time_local?: string;
@@ -107,6 +114,17 @@ interface IngestAction {
   remind_date_local?: string;
   remind_time_local?: string;
   remind_at?: string;
+  priority?: "alta" | "normal" | "baja";
+  due_date?: string;
+  project?: string;
+  recurrence?: "daily" | "weekly" | "monthly";
+  is_shopping?: boolean;
+  items?: string[];
+  topic?: string;
+  pinned?: boolean;
+  habit_name?: string;
+  icon?: string;
+  target_per_week?: number;
   rpe_notes?: string;
   name?: string;
   distance_km?: number;
@@ -751,11 +769,15 @@ async function pullGoogleCalendarEvents(
   }
 }
 
-async function pingGoogleAppsScriptV2(): Promise<{ configured: boolean; v2_ready: boolean }> {
+async function pingGoogleAppsScriptV2(): Promise<{
+  configured: boolean;
+  v2_ready: boolean;
+  gmail_v3: boolean;
+}> {
   const webhookUrl = Deno.env.get("GOOGLE_CAL_WEBHOOK_URL")?.trim();
   const webhookSecret = Deno.env.get("GOOGLE_CAL_WEBHOOK_SECRET")?.trim();
   if (!webhookUrl || !webhookSecret) {
-    return { configured: false, v2_ready: false };
+    return { configured: false, v2_ready: false, gmail_v3: false };
   }
   const url = new URL(webhookUrl);
   url.searchParams.set("action", "ping");
@@ -764,13 +786,40 @@ async function pingGoogleAppsScriptV2(): Promise<{ configured: boolean; v2_ready
   const timer = setTimeout(() => controller.abort(), 7000);
   try {
     const res = await fetch(url.toString(), { method: "GET", redirect: "follow", signal: controller.signal });
-    const parsed = JSON.parse(await res.text()) as { ok?: boolean; version?: number };
-    return { configured: true, v2_ready: Boolean(parsed?.ok && Number(parsed?.version) >= 2) };
+    const parsed = JSON.parse(await res.text()) as { ok?: boolean; version?: number; gmail?: boolean };
+    const ver = Number(parsed?.version || 0);
+    return {
+      configured: true,
+      v2_ready: Boolean(parsed?.ok && ver >= 2),
+      gmail_v3: Boolean(parsed?.ok && (ver >= 3 || parsed?.gmail)),
+    };
   } catch {
-    return { configured: true, v2_ready: false };
+    return { configured: true, v2_ready: false, gmail_v3: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function stripMarkdownForSpeech(text: string): string {
+  return String(text || "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^[•\-*]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function shiftYmdByRecurrence(ymd: string, recurrence: string): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? new Date(`${ymd}T12:00:00Z`) : new Date();
+  if (recurrence === "daily") {
+    base.setUTCDate(base.getUTCDate() + 1);
+  } else if (recurrence === "weekly") {
+    base.setUTCDate(base.getUTCDate() + 7);
+  } else if (recurrence === "monthly") {
+    base.setUTCMonth(base.getUTCMonth() + 1);
+  }
+  return base.toISOString().slice(0, 10);
 }
 
 async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
@@ -906,8 +955,21 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const { todayDate } = formatNowInTimezone(timezone);
   const startWindowIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
   const in14DaysIso = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
+  const habitLookbackDate = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString().slice(0, 10);
 
-  const [agendaRes, notesRes, pricesRes, cryptoRes, runsRes, planRes, dealsRes] = await Promise.all([
+  const [
+    agendaRes,
+    notesRes,
+    pricesRes,
+    cryptoRes,
+    runsRes,
+    planRes,
+    dealsRes,
+    memoryRes,
+    habitsRes,
+    habitLogsRes,
+    healthRes,
+  ] = await Promise.all([
     supabase
       .from("agenda_events")
       .select("id, title, event_date, notes, synced_google_cal")
@@ -917,10 +979,10 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .limit(20),
     supabase
       .from("inbox_notes")
-      .select("id, content, category, remind_at")
+      .select("*")
       .eq("done", false)
       .order("created_at", { ascending: false })
-      .limit(20),
+      .limit(35),
     supabase
       .from("price_radar")
       .select("*")
@@ -947,6 +1009,30 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .select("title, price_text, store, temperature, ai_verdict, url, found_at")
       .order("found_at", { ascending: false })
       .limit(8),
+    supabase
+      .from("twin_memory")
+      .select("id, topic, content, category, pinned")
+      .order("pinned", { ascending: false })
+      .order("updated_at", { ascending: false })
+      .limit(35),
+    supabase
+      .from("habits")
+      .select("id, name, icon, target_per_week")
+      .eq("active", true)
+      .order("sort_order", { ascending: true })
+      .limit(15),
+    supabase
+      .from("habit_logs")
+      .select("habit_id, log_date")
+      .eq("completed", true)
+      .gte("log_date", habitLookbackDate)
+      .order("log_date", { ascending: false })
+      .limit(100),
+    supabase
+      .from("health_daily_metrics")
+      .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg, active_kcal")
+      .order("metric_date", { ascending: false })
+      .limit(7),
   ]);
 
   const enrichEvent = (ev: Record<string, unknown>) => {
@@ -966,6 +1052,23 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const todayEvents = allEvents.filter((ev) => ev.local_date === todayDate);
   const upcomingEvents = allEvents.filter((ev) => String(ev.local_date) > todayDate);
 
+  const rawNotes = (notesRes.data ?? []) as Array<Record<string, unknown>>;
+  const shoppingList = rawNotes
+    .filter((n) => Boolean(n.is_shopping))
+    .map((n) => ({ id: n.id, content: String(n.content || "").slice(0, 100) }));
+  const pendingTasks = rawNotes
+    .filter((n) => !n.is_shopping)
+    .map((n) => ({
+      id: n.id,
+      content: String(n.content || "").slice(0, 140),
+      category: n.category || "general",
+      priority: n.priority || "normal",
+      ...(n.project ? { project: n.project } : {}),
+      ...(n.due_date ? { due_date: n.due_date } : {}),
+      ...(n.recurrence ? { recurrence: n.recurrence } : {}),
+      ...(n.remind_at ? { remind_at: n.remind_at } : {}),
+    }));
+
   const recentRunsFormatted = (runsRes.data ?? []).map((r) => ({
     name: r.name,
     date: String(r.activity_date || "").slice(0, 10),
@@ -976,16 +1079,37 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
     ...(r.rpe_notes ? { rpe: String(r.rpe_notes).slice(0, 140) } : {}),
   }));
 
+  const logsByHabit = new Map<string, string[]>();
+  if (!habitLogsRes.error) {
+    for (const lg of habitLogsRes.data ?? []) {
+      const hid = String(lg.habit_id);
+      const arr = logsByHabit.get(hid) ?? [];
+      arr.push(String(lg.log_date));
+      logsByHabit.set(hid, arr);
+    }
+  }
+
+  const habitsSummary = habitsRes.error
+    ? []
+    : (habitsRes.data ?? []).map((h) => {
+        const dates = logsByHabit.get(String(h.id)) ?? [];
+        return {
+          id: h.id,
+          name: h.name,
+          done_today: dates.includes(todayDate),
+          logs_last_14d: dates.length,
+        };
+      });
+
   return {
     today_date: todayDate,
     today_events: todayEvents,
     upcoming_14d_events: upcomingEvents,
-    pending_notes: (notesRes.data ?? []).map((n) => ({
-      id: n.id,
-      content: String(n.content || "").slice(0, 140),
-      category: n.category || "general",
-      ...(n.remind_at ? { remind_at: n.remind_at } : {}),
-    })),
+    pending_notes: pendingTasks,
+    shopping_list: shoppingList,
+    twin_memory: memoryRes.error ? [] : (memoryRes.data ?? []),
+    habits_today: habitsSummary,
+    recent_health_metrics: healthRes.error ? [] : (healthRes.data ?? []),
     watched_deals: (pricesRes.data ?? []).map((p) => ({
       product_name: p.product_name,
       category: p.category || "todas",
@@ -1043,10 +1167,17 @@ const GEMINI_RESPONSE_SCHEMA = {
               "complete_note",
               "running_rpe",
               "log_run",
+              "save_memory",
+              "delete_memory",
+              "shopping_item",
+              "complete_habit",
+              "create_habit",
             ],
           },
           event_id: { type: "STRING", description: "UUID del evento si pide editar o borrar una cita existente." },
-          note_id: { type: "STRING", description: "UUID de la nota si pide marcarla como hecha." },
+          note_id: { type: "STRING", description: "UUID de la nota/tarea/compra si pide marcarla como hecha." },
+          memory_id: { type: "STRING", description: "UUID del recuerdo en twin_memory si pide borrarlo." },
+          habit_id: { type: "STRING", description: "UUID del hábito si pide registrarlo hoy." },
           title: { type: "STRING" },
           date_local: { type: "STRING", description: "Fecha local exacta YYYY-MM-DD según la tabla de próximos 10 días." },
           time_local: { type: "STRING", description: "Hora local exacta 24h HH:MM (ej. 17:30, 09:00). NUNCA uses la hora actual salvo que diga 'ahora'." },
@@ -1062,9 +1193,20 @@ const GEMINI_RESPONSE_SCHEMA = {
           condition: { type: "STRING", enum: ["above", "below", "signal"] },
           threshold: { type: "NUMBER" },
           content: { type: "STRING" },
-          remind_date_local: { type: "STRING", description: "YYYY-MM-DD para recordatorio de nota." },
-          remind_time_local: { type: "STRING", description: "HH:MM 24h para recordatorio de nota." },
+          remind_date_local: { type: "STRING", description: "YYYY-MM-DD para recordatorio." },
+          remind_time_local: { type: "STRING", description: "HH:MM 24h para recordatorio." },
           remind_at: { type: "STRING" },
+          priority: { type: "STRING", enum: ["alta", "normal", "baja"] },
+          due_date: { type: "STRING", description: "YYYY-MM-DD fecha límite de tarea." },
+          project: { type: "STRING", description: "personal, trabajo, casa, compras, familia o viajes." },
+          recurrence: { type: "STRING", enum: ["daily", "weekly", "monthly"] },
+          is_shopping: { type: "BOOLEAN" },
+          items: { type: "ARRAY", items: { type: "STRING" }, description: "Lista de artículos para shopping_item." },
+          topic: { type: "STRING", description: "Tema corto único para save_memory (ej. 'Talla zapatillas', 'Matrícula coche')." },
+          pinned: { type: "BOOLEAN" },
+          habit_name: { type: "STRING", description: "Nombre del hábito para create_habit o complete_habit." },
+          icon: { type: "STRING" },
+          target_per_week: { type: "NUMBER" },
           rpe_notes: { type: "STRING" },
           name: { type: "STRING", description: "Nombre de carrera para log_run." },
           distance_km: { type: "NUMBER", description: "Distancia en km para log_run." },
@@ -1094,13 +1236,14 @@ async function askGeminiAssistant(params: {
     "Eres el Gemelo Digital de Miguel. Respondes SIEMPRE en español, con inteligencia, precisión y MÁXIMA CONCISIÓN.",
     `Fecha y hora actual exacta del usuario: ${isoLocal} (${weekday}), zona horaria: ${params.timezone}.`,
     `Calendario de referencia exacto:\n${calendarRef.join(" | ")}`,
-    "Contexto real de Miguel (JSON):",
+    "Contexto real de Miguel (JSON con eventos, tareas, compra, memoria persistente, hábitos, salud Apple Health y plan Sub 45):",
     JSON.stringify(params.contextData),
     "",
     "Estilo obligatorio:",
     "- Ve directo al grano: 2 a 4 frases cortas o bullets limpios. Cero relleno ('¡Claro!', 'Por supuesto', 'Con gusto').",
     "- Entiende referencias implícitas del historial ('cámbialo a las 7', 'bórralo', '¿y el domingo?').",
-    "- Para running: usa los datos reales de Miguel (San Silvestre Vallecana 31 dic, Sub 45 / 4:30-4:32/km, 2 días/sem Martes+Domingo, zonas Z2/Z3/Z4/10K y regla de pádel).",
+    "- Usa 'twin_memory' para responder preguntas sobre datos personales de Miguel y actualiza o añade hechos ahí cuando diga 'recuerda que...', tallas, matrículas, cumpleaños, preferencias o datos importantes.",
+    "- Para running: usa los datos reales de Miguel (San Silvestre Vallecana 31 dic, Sub 45 / 4:30-4:32/km, 2 días/sem Martes+Domingo, zonas Z2/Z3/Z4/10K, regla de pádel y métricas recientes de sueño/pulso).",
     "",
     "REGLA CRÍTICA DE FECHAS Y HORAS:",
     "- Cuando crees o modifiques un evento ('agenda_event', 'update_agenda_event') o recordatorio ('inbox_note'):",
@@ -1108,15 +1251,18 @@ async function askGeminiAssistant(params: {
     "  NUNCA pongas la hora actual del reloj si el usuario indicó otra hora ('a las 5 de la tarde' = '17:00', 'a las 10' = '10:00'). Si no dice hora en una cita, usa '10:00'.",
     "",
     "Reglas de 'actions':",
-    "- 'agenda_event': citas con fecha/hora concreta (se guarda en Supabase y Google Calendar). Confirma fecha y hora exactas en 'reply'.",
-    "- 'update_agenda_event': usa el 'id' exacto de today_events/upcoming_14d_events si pide mover, renombrar o cambiar hora de una cita existente.",
-    "- 'delete_agenda_event': usa el 'id' exacto si pide cancelar/borrar una cita.",
-    "- 'inbox_note': notas, compras o recordatorios sin evento de calendario (rellena remind_date_local y remind_time_local si pide aviso a una hora).",
-    "- 'complete_note': usa el 'id' exacto de pending_notes si dice que ya hizo una tarea.",
-    "- 'price_radar': producto o categoría a vigilar estilo Chollómetro (sin URL; target_price es opcional).",
+    "- 'agenda_event': citas con fecha/hora concreta (Google Calendar). Confirma fecha y hora exactas en 'reply'.",
+    "- 'update_agenda_event' / 'delete_agenda_event': usa el 'id' exacto de today_events/upcoming_14d_events.",
+    "- 'inbox_note': tareas o recordatorios personales (puedes fijar priority alta/normal/baja, due_date YYYY-MM-DD, project, recurrence daily/weekly/monthly, remind_date_local y remind_time_local).",
+    "- 'shopping_item': añadir uno o varios productos a la lista de la compra usando `items` (ej. ['leche', 'huevos', 'avena']).",
+    "- 'complete_note': usa el 'id' exacto de pending_notes o shopping_list si dice que ya hizo la tarea o ya compró algo.",
+    "- 'save_memory': guarda o actualiza un dato personal a largo plazo (`topic` corto + `content` detallado + `category` + opcional `pinned: true`).",
+    "- 'delete_memory': usa el `memory_id` exacto de twin_memory si pide olvidar un dato.",
+    "- 'complete_habit': registra como cumplido hoy un hábito existente (`habit_id` o `habit_name` de habits_today).",
+    "- 'create_habit': crea un nuevo hábito diario/semanal (`habit_name`, `icon`, `target_per_week`).",
+    "- 'price_radar': producto o categoría a vigilar estilo Chollómetro.",
     "- 'crypto_alert': símbolo (BTC, ETH...), condition ('above', 'below', 'signal') y threshold.",
-    "- 'running_rpe': sensaciones/fatiga tras un entreno.",
-    "- 'log_run': registrar una carrera que Miguel acaba de correr (ej. 'hoy he corrido 10 km en 47 minutos a 158 ppm').",
+    "- 'running_rpe' / 'log_run': sensaciones de entreno o carrera nueva.",
     "- Si es solo una pregunta o conversación, devuelve actions: [].",
   ].join("\n");
 
@@ -1858,6 +2004,314 @@ async function insertPriceRadarCompat(
 }
 
 // ============================================================================
+// BUSCADOR GLOBAL + SINCRONIZACIÓN GMAIL v3
+// ============================================================================
+async function runGlobalSearch(
+  supabase: SupabaseClient,
+  rawQuery: string,
+): Promise<Record<string, unknown>> {
+  const q = rawQuery.trim();
+  if (q.length < 2) {
+    return { ok: true, query: q, total: 0, results: [] };
+  }
+  const pattern = `%${q}%`;
+
+  const [evRes, noteRes, memRes, habRes, runRes, priceRes, dealRes] = await Promise.all([
+    supabase
+      .from("agenda_events")
+      .select("id, title, event_date, notes")
+      .or(`title.ilike.${pattern},notes.ilike.${pattern}`)
+      .order("event_date", { ascending: false })
+      .limit(8),
+    supabase
+      .from("inbox_notes")
+      .select("id, content, category, priority, due_date, is_shopping, done")
+      .ilike("content", pattern)
+      .order("created_at", { ascending: false })
+      .limit(10),
+    supabase
+      .from("twin_memory")
+      .select("id, topic, content, category, pinned")
+      .or(`topic.ilike.${pattern},content.ilike.${pattern}`)
+      .order("pinned", { ascending: false })
+      .limit(8),
+    supabase
+      .from("habits")
+      .select("id, name, icon, target_per_week")
+      .ilike("name", pattern)
+      .limit(6),
+    supabase
+      .from("running_activities")
+      .select("id, name, activity_date, distance_km, moving_time_sec, rpe_notes")
+      .or(`name.ilike.${pattern},rpe_notes.ilike.${pattern}`)
+      .order("activity_date", { ascending: false })
+      .limit(6),
+    supabase
+      .from("price_radar")
+      .select("id, product_name, category, target_price")
+      .ilike("product_name", pattern)
+      .limit(6),
+    supabase
+      .from("deal_findings")
+      .select("id, title, price_text, store, url")
+      .ilike("title", pattern)
+      .order("found_at", { ascending: false })
+      .limit(6),
+  ]);
+
+  const results: Array<Record<string, unknown>> = [];
+  for (const ev of evRes.data ?? []) {
+    results.push({
+      kind: "evento",
+      tab: "agenda",
+      id: ev.id,
+      title: ev.title,
+      subtitle: `${String(ev.event_date || "").slice(0, 10)}${ev.notes ? " · " + ev.notes : ""}`,
+    });
+  }
+  for (const n of noteRes.data ?? []) {
+    results.push({
+      kind: n.is_shopping ? "compra" : "tarea",
+      tab: "agenda",
+      id: n.id,
+      title: n.content,
+      subtitle: `${n.done ? "Completada" : "Pendiente"}${n.due_date ? " · " + n.due_date : ""}`,
+    });
+  }
+  if (!memRes.error) {
+    for (const m of memRes.data ?? []) {
+      results.push({
+        kind: "memoria",
+        tab: "agenda",
+        id: m.id,
+        title: m.topic,
+        subtitle: m.content,
+      });
+    }
+  }
+  if (!habRes.error) {
+    for (const h of habRes.data ?? []) {
+      results.push({
+        kind: "habito",
+        tab: "agenda",
+        id: h.id,
+        title: `${h.icon || "✅"} ${h.name}`,
+        subtitle: `${h.target_per_week || 7} días/semana`,
+      });
+    }
+  }
+  for (const r of runRes.data ?? []) {
+    results.push({
+      kind: "entreno",
+      tab: "running",
+      id: r.id,
+      title: r.name,
+      subtitle: `${String(r.activity_date || "").slice(0, 10)} · ${r.distance_km} km`,
+    });
+  }
+  for (const p of priceRes.data ?? []) {
+    results.push({
+      kind: "alerta",
+      tab: "prices",
+      id: p.id,
+      title: p.product_name,
+      subtitle: p.target_price && Number(p.target_price) < 90000 ? `Máx ${p.target_price} €` : p.category,
+    });
+  }
+  if (!dealRes.error) {
+    for (const d of dealRes.data ?? []) {
+      results.push({
+        kind: "chollo",
+        tab: "prices",
+        id: d.id,
+        title: d.title,
+        subtitle: `${d.price_text || ""} · ${d.store || ""}`,
+        url: d.url,
+      });
+    }
+  }
+
+  return { ok: true, query: q, total: results.length, results };
+}
+
+async function scanAndExtractGmail(
+  supabase: SupabaseClient,
+  geminiApiKey: string,
+  timezone: string,
+): Promise<Record<string, unknown>> {
+  const webhookUrl = Deno.env.get("GOOGLE_CAL_WEBHOOK_URL")?.trim();
+  const webhookSecret = Deno.env.get("GOOGLE_CAL_WEBHOOK_SECRET")?.trim();
+  if (!webhookUrl || !webhookSecret) {
+    return { ok: true, needs_apps_script_v3: true, imported_count: 0, message: "Falta configurar GOOGLE_CAL_WEBHOOK_URL." };
+  }
+
+  const url = new URL(webhookUrl);
+  url.searchParams.set("action", "gmail_scan");
+  url.searchParams.set("secret", webhookSecret);
+  url.searchParams.set("daysBack", "3");
+  url.searchParams.set("maxThreads", "15");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 14000);
+  let parsed: {
+    ok?: boolean;
+    error?: string;
+    needs_gmail_auth?: boolean;
+    messages?: Array<{ messageId: string; subject: string; from: string; dateIso: string; snippet: string }>;
+  };
+
+  try {
+    const res = await fetch(url.toString(), { method: "GET", redirect: "follow", signal: controller.signal });
+    parsed = JSON.parse(await res.text());
+  } catch (err) {
+    return { ok: false, error: `Error llamando a Apps Script Gmail: ${formatError(err)}` };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!parsed?.ok) {
+    const errMsg = String(parsed?.error || "");
+    if (errMsg.includes("no soportada") || parsed?.needs_gmail_auth) {
+      return {
+        ok: true,
+        needs_apps_script_v3: true,
+        imported_count: 0,
+        message: errMsg || "Actualiza Apps Script a v3 y autoriza Gmail para activar la sincronización.",
+      };
+    }
+    throw new Error(errMsg || "Error leyendo Gmail.");
+  }
+
+  const rawMsgs = Array.isArray(parsed.messages) ? parsed.messages : [];
+  if (rawMsgs.length === 0) {
+    return { ok: true, scanned: 0, imported_events: 0, imported_notes: 0, items: [] };
+  }
+
+  const msgIds = rawMsgs.map((m) => m.messageId).filter(Boolean);
+  const { data: alreadySeen } = await supabase
+    .from("gmail_processed")
+    .select("message_id")
+    .in("message_id", msgIds);
+  const seenSet = new Set((alreadySeen ?? []).map((r) => String(r.message_id)));
+  const unseen = rawMsgs.filter((m) => m.messageId && !seenSet.has(m.messageId));
+
+  if (unseen.length === 0) {
+    return { ok: true, scanned: 0, imported_events: 0, imported_notes: 0, items: [], message: "Sin correos nuevos que procesar." };
+  }
+
+  const { todayDate } = formatNowInTimezone(timezone);
+  const extractSchema = {
+    type: "OBJECT",
+    properties: {
+      events: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            message_id: { type: "STRING" },
+            title: { type: "STRING" },
+            date_local: { type: "STRING" },
+            time_local: { type: "STRING" },
+            notes: { type: "STRING" },
+          },
+          required: ["message_id", "title", "date_local", "time_local"],
+        },
+      },
+      tasks: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            message_id: { type: "STRING" },
+            content: { type: "STRING" },
+            priority: { type: "STRING", enum: ["alta", "normal", "baja"] },
+            due_date: { type: "STRING" },
+            project: { type: "STRING" },
+          },
+          required: ["message_id", "content"],
+        },
+      },
+    },
+    required: ["events", "tasks"],
+  };
+
+  const { data: extracted } = await callGeminiStructured<{
+    events: Array<{ message_id: string; title: string; date_local: string; time_local: string; notes?: string }>;
+    tasks: Array<{ message_id: string; content: string; priority?: string; due_date?: string; project?: string }>;
+  }>({
+    geminiApiKey,
+    systemPrompt: [
+      `Hoy es ${todayDate} (${timezone}).`,
+      "Analiza estos correos personales de Miguel y extrae ÚNICAMENTE elementos realmente accionables:",
+      "- En 'events': vuelos, trenes, citas médicas, reservas confirmadas o eventos con fecha y hora clara.",
+      "- En 'tasks': facturas por pagar, entregas de paquetes (Amazon/mensajería), renovaciones o gestiones pendientes con fecha límite.",
+      "IGNORA completamente newsletters, publicidad, resúmenes genéricos, recibos ya pagados sin acción o notificaciones automáticas irrelevantes.",
+    ].join("\n"),
+    contents: [{ role: "user", parts: [{ text: JSON.stringify(unseen) }] }],
+    schema: extractSchema,
+    temperature: 0.1,
+    timeoutMs: 20000,
+  });
+
+  let importedEvents = 0;
+  let importedNotes = 0;
+  const importedItems: Array<Record<string, unknown>> = [];
+
+  for (const ev of extracted.events ?? []) {
+    try {
+      const iso = localDateTimeToUtcIso(ev.date_local, ev.time_local || "10:00", timezone) ||
+        new Date().toISOString();
+      await createAgendaEventWithCalendar(supabase, {
+        title: `📧 ${ev.title}`,
+        event_date: iso,
+        notes: ev.notes || "Importado automáticamente de Gmail",
+      });
+      importedEvents += 1;
+      importedItems.push({ kind: "evento", title: ev.title, date: `${ev.date_local} ${ev.time_local}` });
+    } catch {
+      // Skip duplicate/broken item
+    }
+  }
+
+  for (const t of extracted.tasks ?? []) {
+    try {
+      await supabase.from("inbox_notes").insert({
+        content: `📧 ${t.content}`,
+        category: t.project || "general",
+        project: t.project || "personal",
+        priority: t.priority || "normal",
+        due_date: t.due_date && /^\d{4}-\d{2}-\d{2}$/.test(t.due_date) ? t.due_date : null,
+        is_shopping: false,
+        done: false,
+      });
+      importedNotes += 1;
+      importedItems.push({ kind: "tarea", title: t.content });
+    } catch {
+      // Ignore
+    }
+  }
+
+  await supabase.from("gmail_processed").upsert(
+    unseen.map((m) => ({
+      message_id: m.messageId,
+      subject: String(m.subject || "").slice(0, 200),
+      sender: String(m.from || "").slice(0, 150),
+      received_at: m.dateIso || new Date().toISOString(),
+      extracted_summary: "scanned",
+    })),
+    { onConflict: "message_id" },
+  );
+
+  return {
+    ok: true,
+    scanned: unseen.length,
+    imported_events: importedEvents,
+    imported_notes: importedNotes,
+    items: importedItems,
+  };
+}
+
+// ============================================================================
 // HTTP ENTRYPOINT
 // ============================================================================
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -1870,23 +2324,39 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
+  const iosShortcutSecret = Deno.env.get("APPLE_HEALTH_SECRET")?.trim() || "";
   if (!supabaseUrl || !supabaseAnonKey || !geminiApiKey) {
     return jsonResponse({ ok: false, error: "Faltan variables de entorno en la Edge Function." }, 500);
   }
 
+  const incomingSecret = (
+    req.headers.get("x-ios-shortcut-secret") ||
+    req.headers.get("x-apple-health-secret") ||
+    ""
+  ).trim();
   const authHeader = req.headers.get("Authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return jsonResponse({ ok: false, error: "Cabecera Authorization Bearer requerida." }, 401);
-  }
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: authHeader } },
-  });
+  let supabase: SupabaseClient;
+  let authViaShortcut = false;
 
-  const { data: userData, error: authError } = await supabase.auth.getUser();
-  if (authError || !userData?.user) {
-    return jsonResponse({ ok: false, error: "Sesión inválida o expirada." }, 401);
+  if (iosShortcutSecret && incomingSecret && incomingSecret === iosShortcutSecret) {
+    if (!serviceRoleKey) {
+      return jsonResponse({ ok: false, error: "SUPABASE_SERVICE_ROLE_KEY no disponible." }, 500);
+    }
+    supabase = createClient(supabaseUrl, serviceRoleKey);
+    authViaShortcut = true;
+  } else if (authHeader && authHeader.startsWith("Bearer ")) {
+    supabase = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const { data: userData, error: authError } = await supabase.auth.getUser();
+    if (authError || !userData?.user) {
+      return jsonResponse({ ok: false, error: "Sesión inválida o expirada." }, 401);
+    }
+  } else {
+    return jsonResponse({ ok: false, error: "Se requiere Authorization Bearer o x-ios-shortcut-secret válido." }, 401);
   }
 
   let body: Record<string, unknown>;
@@ -1902,17 +2372,83 @@ Deno.serve(async (req: Request): Promise<Response> => {
     : "Europe/Madrid";
 
   if (mode === "health") {
-    const [gcal, dealsCheck] = await Promise.all([
+    const [gcal, dealsCheck, memCheck, habCheck, chatCheck, healthCheck] = await Promise.all([
       pingGoogleAppsScriptV2(),
       supabase.from("deal_findings").select("id").limit(1),
+      supabase.from("twin_memory").select("id").limit(1),
+      supabase.from("habits").select("id").limit(1),
+      supabase.from("chat_messages").select("id").limit(1),
+      supabase.from("health_daily_metrics").select("id").limit(1),
     ]);
     return jsonResponse({
       ok: true,
       has_google_cal_webhook: gcal.configured,
       google_cal_v2: gcal.v2_ready,
+      gmail_v3: gcal.gmail_v3,
       has_deal_findings_table: !dealsCheck.error,
+      has_v3_tables: !memCheck.error && !habCheck.error && !chatCheck.error && !healthCheck.error,
+      has_ios_shortcut_secret: Boolean(iosShortcutSecret),
       models: GEMINI_MODELS,
     });
+  }
+
+  if (mode === "shortcut_config") {
+    if (authViaShortcut) {
+      return jsonResponse({ ok: false, error: "Requiere sesión JWT de usuario." }, 403);
+    }
+    const base = supabaseUrl.replace(/\/$/, "");
+    return jsonResponse({
+      ok: true,
+      secret: iosShortcutSecret,
+      ingest_url: `${base}/functions/v1/ingest-voice`,
+      health_url: `${base}/functions/v1/sync-apple-health`,
+    });
+  }
+
+  if (mode === "chat_history") {
+    try {
+      const { data, error } = await supabase
+        .from("chat_messages")
+        .select("id, role, content, executed, source, created_at")
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (error) throw error;
+      return jsonResponse({ ok: true, messages: (data ?? []).reverse() });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "clear_chat") {
+    try {
+      const { error } = await supabase
+        .from("chat_messages")
+        .delete()
+        .neq("id", "00000000-0000-0000-0000-000000000000");
+      if (error) throw error;
+      return jsonResponse({ ok: true, cleared: true });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "global_search") {
+    try {
+      const q = typeof body.query === "string" ? body.query : "";
+      const out = await runGlobalSearch(supabase, q);
+      return jsonResponse(out);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "sync_gmail") {
+    try {
+      const gmailOut = await scanAndExtractGmail(supabase, geminiApiKey, timezone);
+      return jsonResponse(gmailOut);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
   }
 
   if (mode === "sync_calendar") {
@@ -2047,14 +2583,33 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // Modo Asistente Gemini
-  const text = typeof body.text === "string" ? body.text.trim() : "";
+  // Modo Asistente Gemini (PWA, Siri / Atajos iOS o Hoja de Compartir iOS)
+  let rawText = typeof body.text === "string" ? body.text.trim() : "";
+  if (mode === "share_sheet" && rawText && !rawText.startsWith("[Compartido")) {
+    rawText = `[Compartido desde iPhone] ${rawText} (Analiza si conviene guardarlo como recuerdo, tarea o alerta/chollo y ejecútalo de forma concisa).`;
+  }
+  const text = rawText;
   const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : undefined;
   const audioMimeType = typeof body.audioMimeType === "string" ? body.audioMimeType.trim() : "audio/mp4";
-  const history = Array.isArray(body.history) ? (body.history as ChatHistoryItem[]) : [];
+  let history: ChatHistoryItem[] = Array.isArray(body.history) ? (body.history as ChatHistoryItem[]) : [];
 
   if (!text && !audioBase64) {
     return jsonResponse({ ok: false, error: "Envía 'text' o 'audioBase64'." }, 400);
+  }
+
+  if (history.length === 0) {
+    try {
+      const { data: recentChat } = await supabase
+        .from("chat_messages")
+        .select("role, content")
+        .order("created_at", { ascending: false })
+        .limit(8);
+      if (recentChat && recentChat.length > 0) {
+        history = (recentChat as ChatHistoryItem[]).reverse();
+      }
+    } catch {
+      // Ignore if chat_messages table isn't ready
+    }
   }
 
   let classified: GeminiResult;
@@ -2190,13 +2745,47 @@ Deno.serve(async (req: Request): Promise<Response> => {
                 timezone,
               })
             : null;
+          const dueDate = action.due_date && /^\d{4}-\d{2}-\d{2}$/.test(action.due_date)
+            ? action.due_date
+            : null;
+          const payload: Record<string, unknown> = {
+            content,
+            category,
+            priority: action.priority || "normal",
+            project: action.project || "personal",
+            due_date: dueDate,
+            recurrence: action.recurrence || null,
+            is_shopping: Boolean(action.is_shopping || category === "compras"),
+            remind_at: remindAt,
+            done: false,
+          };
           const { data, error } = await supabase
             .from("inbox_notes")
-            .insert({ content, category, remind_at: remindAt, done: false })
-            .select("id, content, category, remind_at")
+            .insert(payload)
+            .select("id, content, category, priority, due_date, is_shopping, remind_at")
             .single();
           if (error) throw error;
           executed.push({ type: "inbox_note", table: "inbox_notes", record: data });
+        } else if (action.type === "shopping_item") {
+          const items = Array.isArray(action.items) && action.items.length > 0
+            ? action.items.map((x) => String(x).trim()).filter(Boolean)
+            : [(action.content ?? action.title ?? effectiveRawText).trim()].filter(Boolean);
+          for (const itemName of items) {
+            const { data, error } = await supabase
+              .from("inbox_notes")
+              .insert({
+                content: itemName,
+                category: "compras",
+                project: "compras",
+                priority: "normal",
+                is_shopping: true,
+                done: false,
+              })
+              .select("id, content, is_shopping")
+              .single();
+            if (error) throw error;
+            executed.push({ type: "shopping_item", table: "inbox_notes", record: data });
+          }
         } else if (action.type === "complete_note") {
           const noteId = (action.note_id ?? "").trim();
           if (!noteId) throw new Error("Falta note_id.");
@@ -2204,10 +2793,97 @@ Deno.serve(async (req: Request): Promise<Response> => {
             .from("inbox_notes")
             .update({ done: true })
             .eq("id", noteId)
-            .select("id, content")
+            .select("*")
             .single();
           if (error) throw error;
           executed.push({ type: "complete_note", table: "inbox_notes", record: data });
+          if (data?.recurrence && !data?.is_shopping) {
+            const baseYmd = data.due_date || formatNowInTimezone(timezone).todayDate;
+            const nextDue = shiftYmdByRecurrence(String(baseYmd), String(data.recurrence));
+            let nextRemind: string | null = null;
+            if (data.remind_at) {
+              const oldR = new Date(String(data.remind_at));
+              const shiftedDay = shiftYmdByRecurrence(oldR.toISOString().slice(0, 10), String(data.recurrence));
+              nextRemind = `${shiftedDay}T${oldR.toISOString().slice(11)}`;
+            }
+            await supabase.from("inbox_notes").insert({
+              content: data.content,
+              category: data.category || "general",
+              priority: data.priority || "normal",
+              project: data.project || "personal",
+              due_date: nextDue,
+              recurrence: data.recurrence,
+              is_shopping: false,
+              remind_at: nextRemind,
+              done: false,
+            });
+          }
+        } else if (action.type === "save_memory") {
+          const topic = (action.topic ?? action.title ?? "").trim() || "Dato personal";
+          const content = (action.content ?? "").trim() || effectiveRawText;
+          const { data: existingMem } = await supabase
+            .from("twin_memory")
+            .select("id")
+            .ilike("topic", topic)
+            .maybeSingle();
+          const memPayload = {
+            topic,
+            content,
+            category: (action.category ?? "personal").trim() || "personal",
+            pinned: action.pinned !== undefined ? Boolean(action.pinned) : false,
+          };
+          const memQuery = existingMem?.id
+            ? supabase.from("twin_memory").update(memPayload).eq("id", existingMem.id).select("*").single()
+            : supabase.from("twin_memory").insert(memPayload).select("*").single();
+          const { data, error } = await memQuery;
+          if (error) throw error;
+          executed.push({ type: "save_memory", table: "twin_memory", record: data });
+        } else if (action.type === "delete_memory") {
+          const memoryId = (action.memory_id ?? "").trim();
+          if (!memoryId) throw new Error("Falta memory_id.");
+          const { error } = await supabase.from("twin_memory").delete().eq("id", memoryId);
+          if (error) throw error;
+          executed.push({ type: "delete_memory", table: "twin_memory", record: { id: memoryId } });
+        } else if (action.type === "complete_habit") {
+          const { todayDate } = formatNowInTimezone(timezone);
+          let habitId = (action.habit_id ?? "").trim();
+          let habitTitle = (action.habit_name ?? action.title ?? "").trim();
+          if (!habitId && habitTitle) {
+            const { data: foundHab } = await supabase
+              .from("habits")
+              .select("id, name")
+              .ilike("name", `%${habitTitle}%`)
+              .eq("active", true)
+              .limit(1)
+              .maybeSingle();
+            if (foundHab) {
+              habitId = foundHab.id;
+              habitTitle = foundHab.name;
+            }
+          }
+          if (!habitId) throw new Error("No se encontró el hábito a completar.");
+          const { data, error } = await supabase
+            .from("habit_logs")
+            .upsert({ habit_id: habitId, log_date: todayDate, completed: true }, { onConflict: "habit_id,log_date" })
+            .select("*")
+            .single();
+          if (error) throw error;
+          executed.push({ type: "complete_habit", table: "habit_logs", record: { ...data, name: habitTitle } });
+        } else if (action.type === "create_habit") {
+          const name = (action.habit_name ?? action.title ?? action.content ?? "").trim();
+          if (!name) throw new Error("Falta habit_name.");
+          const { data, error } = await supabase
+            .from("habits")
+            .insert({
+              name,
+              icon: (action.icon ?? "✅").trim() || "✅",
+              target_per_week: action.target_per_week ? Number(action.target_per_week) : 7,
+              active: true,
+            })
+            .select("*")
+            .single();
+          if (error) throw error;
+          executed.push({ type: "create_habit", table: "habits", record: data });
         } else if (action.type === "running_rpe") {
           const rpeText = (action.rpe_notes ?? "").trim() || effectiveRawText;
           const { data: latestRun, error: fetchError } = await supabase
@@ -2282,10 +2958,31 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }),
   );
 
+  const chatSource = mode === "ios_shortcut" || mode === "share_sheet" ? mode : "pwa";
+  try {
+    await supabase.from("chat_messages").insert([
+      {
+        role: "user",
+        content: effectiveRawText || "Nota de voz",
+        executed: [],
+        source: chatSource,
+      },
+      {
+        role: "assistant",
+        content: classified.reply || "Listo.",
+        executed,
+        source: chatSource,
+      },
+    ]);
+  } catch {
+    // Do not fail assistant response if chat_messages insert fails
+  }
+
   return jsonResponse({
     ok: errors.length === 0 || executed.length > 0,
     transcript: classified.transcript || null,
     reply: classified.reply,
+    spoken_reply: stripMarkdownForSpeech(classified.reply),
     summary: classified.reply,
     model_used: modelUsed,
     executed,

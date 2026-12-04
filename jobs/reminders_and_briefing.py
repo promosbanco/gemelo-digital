@@ -165,6 +165,34 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
         .data
         or []
     )
+    habits_pending: list[str] = []
+    latest_health: dict[str, Any] = {}
+    try:
+        active_habits = supabase.table("habits").select("id, name").eq("active", True).execute().data or []
+        logs_today = (
+            supabase.table("habit_logs")
+            .select("habit_id")
+            .eq("log_date", today_madrid)
+            .eq("completed", True)
+            .execute()
+            .data
+            or []
+        )
+        done_ids = {str(r["habit_id"]) for r in logs_today}
+        habits_pending = [str(h["name"]) for h in active_habits if str(h["id"]) not in done_ids]
+        health_rows = (
+            supabase.table("health_daily_metrics")
+            .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms")
+            .order("metric_date", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if health_rows:
+            latest_health = health_rows[0]
+    except Exception:
+        pass
     recent_deals: list[dict[str, Any]] = []
     try:
         recent_deals = (
@@ -203,6 +231,8 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
         "today_madrid": today_madrid,
         "events_today": formatted_events,
         "pending_notes": pending_notes,
+        "habits_pending_today": habits_pending,
+        "latest_health": latest_health,
         "upcoming_training": upcoming_plan,
         "recent_deals": recent_deals,
         "running_goal": MIGUEL_RUNNING_PROFILE["goal"],
@@ -246,16 +276,168 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
     return 0
 
 
+def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
+    now_madrid = datetime.now(MADRID_TZ)
+    target_hour = int(get_env_optional("EVENING_HOUR_MADRID", "21") or "21")
+    if not force and now_madrid.hour != target_hour:
+        logger.info(
+            "Hora actual en Madrid %02d:%02d != %02d:30. Esperando al cron nocturno exacto.",
+            now_madrid.hour,
+            now_madrid.minute,
+            target_hour,
+        )
+        return 0
+
+    try:
+        sync_google_calendar()
+    except Exception as exc:
+        logger.warning("Sync calendario previo a cierre nocturno falló: %s", exc)
+
+    supabase = get_supabase()
+    today_madrid = now_madrid.date().isoformat()
+    tomorrow_date = (now_madrid + timedelta(days=1)).date()
+    tomorrow_str = tomorrow_date.isoformat()
+    start_tom_utc = datetime(
+        tomorrow_date.year, tomorrow_date.month, tomorrow_date.day, tzinfo=MADRID_TZ
+    ).astimezone(timezone.utc)
+    end_tom_utc = start_tom_utc + timedelta(days=1)
+
+    pending_notes = (
+        supabase.table("inbox_notes")
+        .select("*")
+        .eq("done", False)
+        .order("created_at", desc=True)
+        .limit(20)
+        .execute()
+        .data
+        or []
+    )
+    today_urgent_tasks = [
+        n
+        for n in pending_notes
+        if not n.get("is_shopping")
+        and (n.get("priority") == "alta" or str(n.get("due_date") or "") == today_madrid)
+    ]
+
+    tomorrow_events = (
+        supabase.table("agenda_events")
+        .select("title, event_date, notes")
+        .gte("event_date", start_tom_utc.isoformat())
+        .lt("event_date", end_tom_utc.isoformat())
+        .order("event_date", desc=False)
+        .execute()
+        .data
+        or []
+    )
+    tomorrow_plan = (
+        supabase.table("training_plan")
+        .select("planned_date, session_type, target_distance_km, target_pace, status")
+        .eq("planned_date", tomorrow_str)
+        .in_("status", ["planned", "adapted"])
+        .limit(2)
+        .execute()
+        .data
+        or []
+    )
+
+    habits_pending: list[str] = []
+    try:
+        active_habits = supabase.table("habits").select("id, name").eq("active", True).execute().data or []
+        logs_today = (
+            supabase.table("habit_logs")
+            .select("habit_id")
+            .eq("log_date", today_madrid)
+            .eq("completed", True)
+            .execute()
+            .data
+            or []
+        )
+        done_ids = {str(r["habit_id"]) for r in logs_today}
+        habits_pending = [str(h["name"]) for h in active_habits if str(h["id"]) not in done_ids]
+    except Exception:
+        pass
+
+    formatted_tomorrow = [
+        {
+            "time": _parse_iso(e["event_date"]).astimezone(MADRID_TZ).strftime("%H:%M")
+            if _parse_iso(e.get("event_date"))
+            else "",
+            "title": e["title"],
+        }
+        for e in tomorrow_events
+    ]
+
+    wrap_title = f"🌙 Cierre del día · {now_madrid.strftime('%d/%m')}"
+    wrap_body = ""
+    schema = {
+        "type": "OBJECT",
+        "properties": {
+            "push_title": {"type": "STRING", "description": "Máx 45 caracteres."},
+            "push_body": {
+                "type": "STRING",
+                "description": "Resumen nocturno conciso en español (máx 210 caracteres): hábitos sin marcar hoy, tareas urgentes y primera cita o entreno de mañana.",
+            },
+        },
+        "required": ["push_title", "push_body"],
+    }
+    context = {
+        "today_madrid": today_madrid,
+        "tomorrow_madrid": tomorrow_str,
+        "habits_pending_today": habits_pending,
+        "urgent_or_due_today_tasks": [t.get("content") for t in today_urgent_tasks[:5]],
+        "tomorrow_events": formatted_tomorrow,
+        "tomorrow_training": tomorrow_plan,
+    }
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
+            res = call_gemini_json(
+                client,
+                system_prompt="Redacta una notificación Push nocturna (21:30) amable y directa para que Miguel cierre el día y prepare mañana.",
+                user_payload=json.dumps(context, ensure_ascii=False),
+                response_schema=schema,
+                temperature=0.2,
+            )
+            wrap_title = str(res.get("push_title") or wrap_title)[:50]
+            wrap_body = str(res.get("push_body") or "")[:240]
+    except Exception as exc:
+        logger.warning("Gemini fallback para cierre nocturno: %s", exc)
+        parts: list[str] = []
+        if habits_pending:
+            parts.append(f"Hábitos hoy: {', '.join(habits_pending[:2])}")
+        if today_urgent_tasks:
+            parts.append(f"{len(today_urgent_tasks)} tareas prioritarias")
+        if formatted_tomorrow:
+            ev0 = formatted_tomorrow[0]
+            parts.append(f"Mañana {ev0['time']} {ev0['title']}")
+        elif tomorrow_plan:
+            parts.append(f"Mañana entreno: {tomorrow_plan[0]['session_type']}")
+        wrap_body = " · ".join(parts) or "Todo en orden hoy. Mañana agenda despejada."
+
+    logger.info("Evening wrap-up -> %s | %s", wrap_title, wrap_body)
+    if not dry_run:
+        send_push_notification(
+            title=wrap_title,
+            body=wrap_body,
+            url="./?tab=voice",
+            tag=f"evening-wrapup-{today_madrid}",
+            data={"date": today_madrid, "tomorrow_events": len(formatted_tomorrow)},
+        )
+    return 0
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    parser = argparse.ArgumentParser(description="Recordatorios y resumen diario Push.")
-    parser.add_argument("--mode", choices=["reminders", "daily-briefing"], required=True)
-    parser.add_argument("--force", action="store_true", help="Ignora comprobación de hora en daily-briefing.")
+    parser = argparse.ArgumentParser(description="Recordatorios, resumen matutino y cierre nocturno Push.")
+    parser.add_argument("--mode", choices=["reminders", "daily-briefing", "evening-wrapup"], required=True)
+    parser.add_argument("--force", action="store_true", help="Ignora comprobación de hora.")
     parser.add_argument("--dry-run", action="store_true", help="Muestra la salida sin enviar Web Push.")
     args = parser.parse_args()
 
     if args.mode == "reminders":
         return run_reminders(dry_run=args.dry_run)
+    if args.mode == "evening-wrapup":
+        return run_evening_wrapup(force=args.force, dry_run=args.dry_run)
     return run_daily_briefing(force=args.force, dry_run=args.dry_run)
 
 

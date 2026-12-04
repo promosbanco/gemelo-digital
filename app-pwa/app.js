@@ -7,7 +7,7 @@ const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v3.4"
+  PWA_VERSION: "v4.0"
 };
 
 (function () {
@@ -18,7 +18,7 @@ const CONFIG = {
 
   const TAB_TITLES = {
     voice: "Gemini",
-    agenda: "Agenda y Notas",
+    agenda: "Agenda & Vida",
     running: "San Silvestre Sub 45",
     prices: "Radar Chollómetro",
     crypto: "Alertas Crypto"
@@ -36,6 +36,8 @@ const CONFIG = {
     loginError: document.getElementById("login-error"),
     topbarTitle: document.getElementById("topbar-title"),
     userEmailLabel: document.getElementById("user-email-label"),
+    globalSearchBtn: document.getElementById("global-search-btn"),
+    shortcutsBtn: document.getElementById("shortcuts-btn"),
     newChatBtn: document.getElementById("new-chat-btn"),
     pushBtn: document.getElementById("push-btn"),
     diagBtn: document.getElementById("diag-btn"),
@@ -44,10 +46,12 @@ const CONFIG = {
     mainScroll: document.getElementById("main-scroll"),
     chatGreeting: document.getElementById("chat-greeting"),
     dailyDateLabel: document.getElementById("daily-date-label"),
+    dailyGmailBtn: document.getElementById("daily-gmail-btn"),
     dailyBriefingBtn: document.getElementById("daily-briefing-btn"),
     dailyToggleBtn: document.getElementById("daily-toggle-btn"),
     dailyDetails: document.getElementById("daily-details"),
     dailyEventsPreview: document.getElementById("daily-events-preview"),
+    dailyHabitsStrip: document.getElementById("daily-habits-strip"),
     dailyNotesPreview: document.getElementById("daily-notes-preview"),
     dailyQuickNoteForm: document.getElementById("daily-quick-note-form"),
     dailyQuickNoteInput: document.getElementById("daily-quick-note-input"),
@@ -64,6 +68,7 @@ const CONFIG = {
     cancelRecBtn: document.getElementById("cancel-rec-btn"),
     summaryNextEvent: document.getElementById("summary-next-event"),
     summaryNotesCount: document.getElementById("summary-notes-count"),
+    summaryHabitsCount: document.getElementById("summary-habits-count"),
     summaryNextRun: document.getElementById("summary-next-run"),
     syncCalBtn: document.getElementById("sync-cal-btn"),
     calSyncStatus: document.getElementById("cal-sync-status"),
@@ -84,12 +89,23 @@ const CONFIG = {
     notesDoneSection: document.getElementById("notes-done-section"),
     toggleDoneNotesBtn: document.getElementById("toggle-done-notes-btn"),
     notesDoneList: document.getElementById("notes-done-list"),
+    shoppingQuickForm: document.getElementById("shopping-quick-form"),
+    shoppingQuickInput: document.getElementById("shopping-quick-input"),
+    shoppingClearDoneBtn: document.getElementById("shopping-clear-done-btn"),
+    shoppingList: document.getElementById("shopping-list"),
+    shoppingDoneList: document.getElementById("shopping-done-list"),
+    habitsList: document.getElementById("habits-list"),
+    memorySearchInput: document.getElementById("memory-search-input"),
+    memoryList: document.getElementById("memory-list"),
     addAgendaFab: document.getElementById("add-agenda-fab"),
     addNoteFab: document.getElementById("add-note-fab"),
+    addHabitFab: document.getElementById("add-habit-fab"),
+    addMemoryFab: document.getElementById("add-memory-fab"),
     raceCountdownLabel: document.getElementById("race-countdown-label"),
     raceProgressBar: document.getElementById("race-progress-bar"),
     raceProgressText: document.getElementById("race-progress-text"),
     nextWorkoutGuide: document.getElementById("next-workout-guide"),
+    healthMetricsCard: document.getElementById("health-metrics-card"),
     trainingPlanList: document.getElementById("training-plan-list"),
     runningActivitiesList: document.getElementById("running-activities-list"),
     instantDealForm: document.getElementById("instant-deal-form"),
@@ -340,6 +356,11 @@ const CONFIG = {
   let cachedPlans = [];
   let cachedEvents = [];
   let cachedNotes = [];
+  let cachedMemories = [];
+  let cachedHabits = [];
+  let cachedHabitLogs = [];
+  let cachedHealthMetrics = [];
+  let memoryFilterText = "";
   let cryptoQuotesCache = {};
   let syncTimerId = null;
 
@@ -637,20 +658,26 @@ const CONFIG = {
 
   function switchAgendaSubtab(subtab) {
     currentAgendaSubtab = subtab;
-    document.querySelectorAll(".seg-btn").forEach((btn) => {
+    document.querySelectorAll("#tab-agenda .seg-btn[data-subtab]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.getAttribute("data-subtab") === subtab);
     });
     document.getElementById("subpanel-calendar").classList.toggle("hidden", subtab !== "calendar");
     document.getElementById("subpanel-notes").classList.toggle("hidden", subtab !== "notes");
+    document.getElementById("subpanel-shopping").classList.toggle("hidden", subtab !== "shopping");
+    document.getElementById("subpanel-habits").classList.toggle("hidden", subtab !== "habits");
+    document.getElementById("subpanel-memory").classList.toggle("hidden", subtab !== "memory");
+    els.syncCalBtn.classList.toggle("hidden", subtab !== "calendar");
     els.addAgendaFab.classList.toggle("hidden", subtab !== "calendar");
     els.addNoteFab.classList.toggle("hidden", subtab !== "notes");
+    if (els.addHabitFab) els.addHabitFab.classList.toggle("hidden", subtab !== "habits");
+    if (els.addMemoryFab) els.addMemoryFab.classList.toggle("hidden", subtab !== "memory");
   }
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
   });
 
-  document.querySelectorAll(".seg-btn").forEach((btn) => {
+  document.querySelectorAll("#tab-agenda .seg-btn[data-subtab]").forEach((btn) => {
     btn.addEventListener("click", () => switchAgendaSubtab(btn.getAttribute("data-subtab")));
   });
 
@@ -664,6 +691,9 @@ const CONFIG = {
     } else if (target === "agenda-notes") {
       switchTab("agenda");
       switchAgendaSubtab("notes");
+    } else if (target === "agenda-habits") {
+      switchTab("agenda");
+      switchAgendaSubtab("habits");
     } else if (target === "running") {
       switchTab("running");
     }
@@ -885,18 +915,24 @@ const CONFIG = {
       isV1: false,
       isAuthError: false,
       google_cal_v2: false,
+      gmail_v3: false,
       has_deal_findings_table: false,
+      has_v3_tables: false,
+      has_ios_shortcut_secret: false,
       has_google_cal_webhook: false
     };
     try {
       const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "health" });
       edgeStatus = {
         ok: true,
-        version: res.version || "v2.3",
+        version: res.version || "v3.0",
         isV1: false,
         isAuthError: false,
         google_cal_v2: Boolean(res.google_cal_v2),
+        gmail_v3: Boolean(res.gmail_v3),
         has_deal_findings_table: Boolean(res.has_deal_findings_table),
+        has_v3_tables: Boolean(res.has_v3_tables),
+        has_ios_shortcut_secret: Boolean(res.has_ios_shortcut_secret),
         has_google_cal_webhook: Boolean(res.has_google_cal_webhook)
       };
     } catch (err) {
@@ -930,8 +966,11 @@ const CONFIG = {
       <div class="stack-form">
         ${row(`PWA ${CONFIG.PWA_VERSION} & Sesión`, true, "Persistencia triple (localStorage + IndexedDB + Cookie)")}
         ${row("Edge Functions Supabase", edgeStatus.ok, edgeStatus.ok ? `Versión activa: ${edgeStatus.version}` : edgeStatus.version)}
-        ${row("Google Calendar Webhook v2", edgeStatus.google_cal_v2, edgeStatus.google_cal_v2 ? "Lectura bidireccional activa (doGet + doPost)" : "Pega google-apps-script/calendar_webhook.gs y publica Nueva versión")}
-        ${row("Tabla SQL deal_findings", edgeStatus.has_deal_findings_table, edgeStatus.has_deal_findings_table ? "Migración v2 aplicada" : "Ejecuta supabase/migration_v2.sql en Supabase SQL Editor")}
+        ${row("Tablas v3 (Memoria, Hábitos, Chat, Salud)", edgeStatus.has_v3_tables, edgeStatus.has_v3_tables ? "Migración v3 aplicada" : "Ejecuta supabase/migration_v3.sql en Supabase")}
+        ${row("Google Calendar Webhook v2", edgeStatus.google_cal_v2, edgeStatus.google_cal_v2 ? "Lectura bidireccional activa" : "Pega google-apps-script/calendar_webhook.gs")}
+        ${row("Gmail Automático (Apps Script v3)", edgeStatus.gmail_v3, edgeStatus.gmail_v3 ? "Escaneo de Gmail activo" : "Actualiza Code.gs con v3 para activar Gmail")}
+        ${row("Atajos iOS & Siri (Secreto)", edgeStatus.has_ios_shortcut_secret, edgeStatus.has_ios_shortcut_secret ? "Configurado (pulsa ⚡ en la barra superior)" : "Falta APPLE_HEALTH_SECRET en Supabase")}
+        ${row("Tabla SQL deal_findings", edgeStatus.has_deal_findings_table, edgeStatus.has_deal_findings_table ? "Migración v2 aplicada" : "Ejecuta supabase/migration_v2.sql")}
         ${row("Notificaciones Push iOS", pushActive, pushActive ? "Suscripción activa en este dispositivo" : "Pulsa 'Activar Push' en la barra superior")}
         ${actionBlock}
       </div>
@@ -1140,6 +1179,219 @@ const CONFIG = {
 
   els.dailyBriefingBtn.addEventListener("click", () => loadAiDailyBriefing());
 
+  async function syncGmailNow(triggerBtn = null) {
+    const btn = triggerBtn || els.dailyGmailBtn;
+    const orig = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Gmail...";
+    }
+    try {
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+      const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+        mode: "sync_gmail",
+        timezone
+      });
+      if (res.needs_apps_script_v3) {
+        showToast(res.message || "Actualiza Apps Script a v3 para escanear Gmail.");
+      } else {
+        const total = (res.imported_events || 0) + (res.imported_notes || 0);
+        showToast(
+          total > 0
+            ? `Gmail: ${res.imported_events || 0} eventos y ${res.imported_notes || 0} tareas importadas.`
+            : res.message || `Gmail escaneado (${res.scanned || 0} correos, sin novedades).`
+        );
+        if (total > 0) await refreshAllData();
+      }
+    } catch (err) {
+      showToast(`Error Gmail: ${err.message}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig || "📧 Gmail";
+      }
+    }
+  }
+
+  if (els.dailyGmailBtn) {
+    els.dailyGmailBtn.addEventListener("click", () => syncGmailNow(els.dailyGmailBtn));
+  }
+
+  async function openGlobalSearchModal() {
+    openModal(
+      "Buscador global",
+      `
+      <div class="stack-form">
+        <input id="global-search-input" class="search-input-compact" type="search" autofocus placeholder="Buscar citas, tareas, compra, memoria, carreras o chollos..." />
+        <div id="global-search-results" class="list-stack">
+          <div class="empty-box">Escribe al menos 2 letras para buscar en todo tu Gemelo.</div>
+        </div>
+      </div>
+      `
+    );
+    const input = document.getElementById("global-search-input");
+    const box = document.getElementById("global-search-results");
+    let debounceTimer = null;
+
+    setTimeout(() => input?.focus(), 60);
+
+    input.addEventListener("input", () => {
+      clearTimeout(debounceTimer);
+      const q = input.value.trim();
+      if (q.length < 2) {
+        box.innerHTML = '<div class="empty-box">Escribe al menos 2 letras para buscar en todo tu Gemelo.</div>';
+        return;
+      }
+      box.innerHTML = '<div class="empty-box">Buscando...</div>';
+      debounceTimer = setTimeout(async () => {
+        try {
+          const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+            mode: "global_search",
+            query: q
+          });
+          const items = res.results || [];
+          if (items.length === 0) {
+            box.innerHTML = `<div class="empty-box">Sin resultados para «${escapeHtml(q)}».</div>`;
+            return;
+          }
+          const kindLabels = {
+            evento: "📅 Evento",
+            tarea: "✓ Tarea",
+            compra: "🛒 Compra",
+            memoria: "🧠 Memoria",
+            habito: "🔥 Hábito",
+            entreno: "🏃 Entreno",
+            alerta: "🔔 Alerta",
+            chollo: "🔥 Chollo"
+          };
+          box.innerHTML = items
+            .map(
+              (it) => `
+              <button type="button" class="search-result-card" data-tab="${escapeHtml(it.tab || "agenda")}" data-kind="${escapeHtml(it.kind || "")}" data-url="${escapeHtml(it.url || "")}">
+                <div style="min-width:0;">
+                  <div class="item-title">${escapeHtml(it.title)}</div>
+                  <div class="item-meta">${escapeHtml(it.subtitle || "")}</div>
+                </div>
+                <span class="badge badge-accent">${escapeHtml(kindLabels[it.kind] || it.kind)}</span>
+              </button>
+            `
+            )
+            .join("");
+        } catch (err) {
+          box.innerHTML = `<div class="empty-box">Error: ${escapeHtml(err.message)}</div>`;
+        }
+      }, 240);
+    });
+
+    box.addEventListener("click", (ev) => {
+      const card = ev.target.closest(".search-result-card");
+      if (!card) return;
+      const extUrl = card.getAttribute("data-url");
+      if (extUrl) {
+        window.open(extUrl, "_blank", "noopener");
+        return;
+      }
+      const tab = card.getAttribute("data-tab") || "agenda";
+      const kind = card.getAttribute("data-kind") || "";
+      closeModal();
+      switchTab(tab);
+      if (tab === "agenda") {
+        if (kind === "tarea") switchAgendaSubtab("notes");
+        else if (kind === "compra") switchAgendaSubtab("shopping");
+        else if (kind === "habito") switchAgendaSubtab("habits");
+        else if (kind === "memoria") switchAgendaSubtab("memory");
+        else switchAgendaSubtab("calendar");
+      }
+    });
+  }
+
+  if (els.globalSearchBtn) {
+    els.globalSearchBtn.addEventListener("click", openGlobalSearchModal);
+  }
+
+  async function openIosShortcutsModal() {
+    openModal("Atajos iOS y Piloto Automático", '<div class="empty-box">Cargando configuración segura...</div>');
+    try {
+      const [cfg, health] = await Promise.all([
+        callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "shortcut_config" }),
+        callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "health" }).catch(() => ({}))
+      ]);
+      const secret = cfg.secret || "(Sin configurar APPLE_HEALTH_SECRET)";
+      const ingestUrl = cfg.ingest_url || `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/ingest-voice`;
+      const healthUrl = cfg.health_url || `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/sync-apple-health`;
+      const copyHelper = async (val, label) => {
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast(`${label} copiado.`);
+        } catch {
+          showToast(val);
+        }
+      };
+
+      els.modalBody.innerHTML = `
+        <div class="stack-form">
+          <div class="ai-reason-box">
+            <strong>Tu clave privada para Atajos iOS (Header: <code>x-ios-shortcut-secret</code>):</strong>
+            <div class="code-box" style="margin-top:6px;">${escapeHtml(secret)}</div>
+            <div class="btn-group" style="margin-top:6px; flex-wrap:wrap;">
+              <button id="sc-copy-secret" class="btn btn-primary btn-sm" type="button">Copiar Secreto</button>
+              <button id="sc-copy-ingest" class="btn btn-secondary btn-sm" type="button">URL Voz/Siri</button>
+              <button id="sc-copy-health" class="btn btn-secondary btn-sm" type="button">URL Salud/Running</button>
+            </div>
+          </div>
+
+          <div class="shortcut-recipe">
+            <strong>1. Atajo «Oye Siri / Botón de Acción» (Dictado directo)</strong>
+            <ol>
+              <li>En iPhone abre la app <strong>Atajos</strong> → <strong>+</strong>.</li>
+              <li>Añade <strong>Dictar texto</strong> (Español).</li>
+              <li>Añade <strong>Obtener contenido de URL</strong> (POST a <em>URL Voz/Siri</em>).</li>
+              <li>Cabecera: <code>x-ios-shortcut-secret</code> = tu secreto.</li>
+              <li>Cuerpo JSON: <code>{"mode": "ios_shortcut", "text": [Texto dictado]}</code>.</li>
+              <li>Añade <strong>Obtener valor de diccionario</strong> clave <code>spoken_reply</code> → <strong>Leer texto en voz alta</strong>.</li>
+            </ol>
+          </div>
+
+          <div class="shortcut-recipe">
+            <strong>2. Automatización Apple Health (cada noche 22:30)</strong>
+            <ol>
+              <li>App <strong>Atajos</strong> → pestaña <strong>Automatización</strong> → <strong>Momento del día (22:30)</strong>.</li>
+              <li>Lee de Salud: <strong>Pasos</strong>, <strong>Sueño (h)</strong>, <strong>FC en reposo</strong>, <strong>VFC (HRV)</strong> o último entreno.</li>
+              <li>POST a <em>URL Salud/Running</em> con cabecera <code>x-ios-shortcut-secret</code> y JSON: <code>{"mode":"daily_metrics","steps":...,"sleep_hours":...,"resting_hr":...,"hrv_ms":...}</code>.</li>
+            </ol>
+          </div>
+
+          <div class="shortcut-recipe">
+            <strong>3. Hoja de Compartir de iOS (Enlaces, textos, notas)</strong>
+            <ol>
+              <li>Crea un atajo activando <strong>Mostrar en hoja de compartir</strong>.</li>
+              <li>POST a <em>URL Voz/Siri</em> con <code>{"mode":"share_sheet","text":[Entrada del atajo]}</code> y muestra <code>reply</code>.</li>
+            </ol>
+          </div>
+
+          <div class="diag-row">
+            <div>
+              <strong>Gmail Automático (${health.gmail_v3 ? "v3 Activo" : "Pendiente v3"})</strong>
+              <small>${health.gmail_v3 ? "Escanea vuelos, citas, paquetes y facturas." : "Pega google-apps-script/calendar_webhook.gs v3 en Google Apps Script y publica Nueva versión."}</small>
+            </div>
+            <button id="sc-gmail-sync" class="btn btn-secondary btn-sm" type="button">📧 Sincronizar Gmail</button>
+          </div>
+        </div>
+      `;
+
+      document.getElementById("sc-copy-secret")?.addEventListener("click", () => copyHelper(secret, "Secreto"));
+      document.getElementById("sc-copy-ingest")?.addEventListener("click", () => copyHelper(ingestUrl, "URL Voz/Siri"));
+      document.getElementById("sc-copy-health")?.addEventListener("click", () => copyHelper(healthUrl, "URL Salud"));
+      document.getElementById("sc-gmail-sync")?.addEventListener("click", (ev) => syncGmailNow(ev.currentTarget));
+    } catch (err) {
+      els.modalBody.innerHTML = `<div class="empty-box">Error: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  if (els.shortcutsBtn) {
+    els.shortcutsBtn.addEventListener("click", openIosShortcutsModal);
+  }
+
   els.dailyQuickNoteForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const content = els.dailyQuickNoteInput.value.trim();
@@ -1178,22 +1430,23 @@ const CONFIG = {
       els.dailyEventsPreview.innerHTML = `<strong>Citas hoy:</strong> Sin eventos en calendario.`;
     }
 
-    const pendingNotes = (notes || []).filter((n) => !n.done);
+    const pendingNotes = (notes || []).filter((n) => !n.done && !n.is_shopping);
+    const shoppingPending = (notes || []).filter((n) => !n.done && n.is_shopping);
     if (pendingNotes.length > 0) {
       els.dailyNotesPreview.innerHTML =
-        `<strong>Pendientes (${pendingNotes.length}):</strong>` +
+        `<strong>Tareas hoy / pendientes (${pendingNotes.length}):</strong>` +
         pendingNotes
           .slice(0, 4)
           .map(
             (n) => `
             <label class="daily-line">
               <input type="checkbox" data-action="quick-toggle-note" data-id="${escapeHtml(n.id)}" />
-              <span>${escapeHtml(n.content)}</span>
+              <span>${n.priority === "alta" ? "🔥 " : ""}${escapeHtml(n.content)}</span>
             </label>`
           )
           .join("");
     } else {
-      els.dailyNotesPreview.innerHTML = `<strong>Pendientes:</strong> Todo al día.`;
+      els.dailyNotesPreview.innerHTML = `<strong>Tareas:</strong> Todo al día${shoppingPending.length > 0 ? ` · 🛒 ${shoppingPending.length} en compra` : "."}`;
     }
 
     const nextPlan = (plans || []).find((p) => p.status === "planned" || p.status === "adapted");
@@ -1203,6 +1456,39 @@ const CONFIG = {
       els.summaryNextRun.textContent = `${isToday ? "HOY" : formatDateOnly(nextPlan.planned_date)} · ${nextPlan.target_distance_km ?? "?"} km`;
       els.dailyNotesPreview.innerHTML += `<div class="daily-line">🏃 <strong>${escapeHtml(prefix)}:</strong> ${escapeHtml(nextPlan.session_type)} (${nextPlan.target_distance_km ?? "?"} km)</div>`;
     }
+  }
+
+  function renderDailyHabitsStrip() {
+    if (!els.dailyHabitsStrip || !els.summaryHabitsCount) return;
+    const todayYmd = getLocalYmd();
+    const active = cachedHabits || [];
+    if (active.length === 0) {
+      els.dailyHabitsStrip.classList.add("hidden");
+      els.dailyHabitsStrip.innerHTML = "";
+      els.summaryHabitsCount.textContent = "0/0";
+      return;
+    }
+    const doneSet = new Set(
+      (cachedHabitLogs || [])
+        .filter((l) => l.log_date === todayYmd && l.completed)
+        .map((l) => l.habit_id)
+    );
+    els.summaryHabitsCount.textContent = `${doneSet.size}/${active.length}`;
+    els.dailyHabitsStrip.classList.remove("hidden");
+    els.dailyHabitsStrip.innerHTML = active
+      .map((h) => {
+        const done = doneSet.has(h.id);
+        return `<button type="button" class="habit-pill ${done ? "is-done" : ""}" data-action="quick-habit" data-id="${escapeHtml(h.id)}" data-done="${done ? "1" : "0"}">${done ? "✓ " : ""}${escapeHtml(h.icon || "✅")} ${escapeHtml(h.name)}</button>`;
+      })
+      .join("");
+  }
+
+  if (els.dailyHabitsStrip) {
+    els.dailyHabitsStrip.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button[data-action='quick-habit']");
+      if (!btn) return;
+      await toggleHabitForToday(btn.getAttribute("data-id"), btn.getAttribute("data-done") !== "1");
+    });
   }
 
   els.dailyNotesPreview.addEventListener("change", async (ev) => {
@@ -1277,10 +1563,25 @@ const CONFIG = {
       return `Crypto: ${rec.symbol} ${rec.condition} ${rec.threshold ?? ""}`;
     }
     if (item.type === "inbox_note") {
-      return `Nota [${rec.category || "general"}]`;
+      return `Tarea [${rec.project || rec.category || "general"}]`;
+    }
+    if (item.type === "shopping_item") {
+      return `Compra: ${rec.content || "Artículo"}`;
     }
     if (item.type === "complete_note") {
       return `Hecha: ${rec.content || "Nota"}`;
+    }
+    if (item.type === "save_memory") {
+      return `Memoria: ${rec.topic || "Dato"}`;
+    }
+    if (item.type === "delete_memory") {
+      return "Memoria olvidada";
+    }
+    if (item.type === "complete_habit") {
+      return `Hábito hoy: ${rec.name || "Completado"}`;
+    }
+    if (item.type === "create_habit") {
+      return `Nuevo hábito: ${rec.name || "Hábito"}`;
     }
     if (item.type === "running_rpe") {
       return item.fallback ? "Nota Running guardada" : "Sensaciones guardadas";
@@ -1319,24 +1620,51 @@ const CONFIG = {
     scrollChatToBottom();
   }
 
-  function restoreSavedChat() {
-    if (els.chatThread.querySelectorAll(".msg-row").length > 0) return;
+  function renderChatMessagesIntoThread(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return;
+    els.chatThread.querySelectorAll(".msg-row").forEach((el) => el.remove());
+    chatHistory = messages.slice(-20);
+    for (const msg of chatHistory) {
+      if (msg.role === "user") {
+        appendUserBubble(msg.content);
+      } else {
+        const row = appendTypingBubble();
+        renderAiReplyIntoRow(row, { reply: msg.content, executed: msg.executed || [] });
+      }
+    }
+  }
+
+  async function restoreSavedChat() {
+    let loadedLocal = false;
     try {
       const raw = window.localStorage.getItem(CHAT_STORAGE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw);
-      if (!Array.isArray(saved) || saved.length === 0) return;
-      chatHistory = saved.slice(-16);
-      for (const msg of chatHistory) {
-        if (msg.role === "user") {
-          appendUserBubble(msg.content);
-        } else {
-          const row = appendTypingBubble();
-          renderAiReplyIntoRow(row, { reply: msg.content, executed: msg.executed || [] });
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (Array.isArray(saved) && saved.length > 0 && els.chatThread.querySelectorAll(".msg-row").length === 0) {
+          renderChatMessagesIntoThread(saved);
+          loadedLocal = true;
         }
       }
     } catch {
       chatHistory = [];
+    }
+
+    if (!supabaseClient || !currentSession) return;
+    try {
+      const { data, error } = await supabaseClient
+        .from("chat_messages")
+        .select("role, content, executed")
+        .order("created_at", { ascending: false })
+        .limit(24);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const cloudMsgs = data.reverse();
+        renderChatMessagesIntoThread(cloudMsgs);
+        saveChatHistory();
+      } else if (!loadedLocal) {
+        chatHistory = [];
+      }
+    } catch {
+      // Keep local fallback
     }
   }
 
@@ -1346,6 +1674,9 @@ const CONFIG = {
     els.chatThread.querySelectorAll(".msg-row").forEach((el) => el.remove());
     const welcome = els.chatThread.querySelector(".chat-welcome");
     if (welcome) welcome.classList.remove("hidden");
+    if (currentSession) {
+      callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "clear_chat" }).catch(() => {});
+    }
   });
 
   els.chatThread.addEventListener("click", (ev) => {
@@ -1914,22 +2245,54 @@ const CONFIG = {
 
     const allNotes = notesRes.data || [];
     cachedNotes = allNotes;
-    const pendingNotesAll = allNotes.filter((n) => !n.done);
-    const doneNotesAll = allNotes.filter((n) => n.done);
-    els.summaryNotesCount.textContent = pendingNotesAll.length === 1 ? "1 pendiente" : `${pendingNotesAll.length} pendientes`;
+    const taskItemsAll = allNotes.filter((n) => !n.is_shopping);
+    const shoppingItemsAll = allNotes.filter((n) => Boolean(n.is_shopping));
+
+    const priorityRank = { alta: 0, normal: 1, baja: 2 };
+    const sortTasks = (arr) =>
+      arr.slice().sort((a, b) => {
+        const pa = priorityRank[a.priority || "normal"] ?? 1;
+        const pb = priorityRank[b.priority || "normal"] ?? 1;
+        if (pa !== pb) return pa - pb;
+        const da = a.due_date || "9999-12-31";
+        const db = b.due_date || "9999-12-31";
+        return da.localeCompare(db);
+      });
+
+    const pendingNotesAll = sortTasks(taskItemsAll.filter((n) => !n.done));
+    const doneNotesAll = taskItemsAll.filter((n) => n.done);
+    const pendingShopping = shoppingItemsAll.filter((n) => !n.done);
+    const doneShopping = shoppingItemsAll.filter((n) => n.done);
+
+    const shoppingSuffix = pendingShopping.length > 0 ? ` · ${pendingShopping.length} compra` : "";
+    els.summaryNotesCount.textContent = `${pendingNotesAll.length} ${pendingNotesAll.length === 1 ? "tarea" : "tareas"}${shoppingSuffix}`;
 
     renderDailySummaryPreview(upcomingEvents, allNotes, cachedPlans);
     renderMonthlyCalendar(events, allNotes, cachedPlans);
 
-    const filterCat = (arr) =>
-      currentNoteFilter === "all"
-        ? arr
-        : arr.filter((n) => (n.category || "general").toLowerCase() === currentNoteFilter);
+    const todayYmd = getLocalYmd();
+    const filterCat = (arr) => {
+      if (currentNoteFilter === "all") return arr;
+      if (currentNoteFilter === "today") return arr.filter((n) => n.due_date === todayYmd);
+      if (currentNoteFilter === "alta") return arr.filter((n) => n.priority === "alta");
+      return arr.filter((n) => (n.project || n.category || "personal").toLowerCase() === currentNoteFilter);
+    };
 
     const filteredPending = filterCat(pendingNotesAll);
     const filteredDone = filterCat(doneNotesAll);
 
-    const renderNoteCard = (note) => `
+    const recLabels = { daily: "Diaria", weekly: "Semanal", monthly: "Mensual" };
+    const renderNoteCard = (note) => {
+      const prioHtml = note.priority === "alta"
+        ? `<span class="badge priority-badge-alta">🔥 Alta</span>`
+        : note.priority === "baja"
+        ? `<span class="badge priority-badge-baja">Baja</span>`
+        : "";
+      const projLabel = note.project || note.category || "personal";
+      const dueHtml = note.due_date ? ` · 📅 ${escapeHtml(formatDateOnly(note.due_date))}` : "";
+      const recHtml = note.recurrence ? ` · 🔁 ${escapeHtml(recLabels[note.recurrence] || note.recurrence)}` : "";
+      const remHtml = note.remind_at ? ` · ⏰ ${escapeHtml(formatDateTime(note.remind_at))}` : "";
+      return `
       <article class="item-card">
         <div class="item-top">
           <div class="note-row">
@@ -1937,8 +2300,8 @@ const CONFIG = {
             <div>
               <div class="item-title ${note.done ? "note-done" : ""}">${escapeHtml(note.content)}</div>
               <div class="item-meta">
-                <span class="badge badge-accent">${escapeHtml(note.category || "general")}</span>
-                ${note.remind_at ? ` · ⏰ ${escapeHtml(formatDateTime(note.remind_at))}` : ""}
+                ${prioHtml}
+                <span class="badge badge-accent">${escapeHtml(projLabel)}</span>${dueHtml}${recHtml}${remHtml}
               </div>
             </div>
           </div>
@@ -1949,11 +2312,12 @@ const CONFIG = {
         </div>
       </article>
     `;
+    };
 
     if (notesRes.error) {
       els.notesList.innerHTML = `<div class="empty-box">Error: ${escapeHtml(notesRes.error.message)}</div>`;
     } else if (filteredPending.length === 0) {
-      els.notesList.innerHTML = '<div class="empty-box">No hay notas pendientes en esta categoría.</div>';
+      els.notesList.innerHTML = '<div class="empty-box">No hay tareas pendientes en este filtro.</div>';
     } else {
       els.notesList.innerHTML = filteredPending.map(renderNoteCard).join("");
     }
@@ -1966,6 +2330,26 @@ const CONFIG = {
     } else {
       els.notesDoneSection.classList.add("hidden");
       els.notesDoneList.innerHTML = "";
+    }
+
+    // Lista de la compra
+    if (els.shoppingList && els.shoppingDoneList && els.shoppingClearDoneBtn) {
+      const renderShopItem = (it) => `
+        <article class="item-card">
+          <div class="item-top">
+            <label class="note-row" style="cursor:pointer; flex:1;">
+              <input type="checkbox" data-action="toggle-note" data-id="${escapeHtml(it.id)}" ${it.done ? "checked" : ""} />
+              <span class="item-title ${it.done ? "note-done" : ""}">${escapeHtml(it.content)}</span>
+            </label>
+            <button class="btn btn-danger btn-sm" type="button" data-action="delete-note" data-id="${escapeHtml(it.id)}">✕</button>
+          </div>
+        </article>
+      `;
+      els.shoppingList.innerHTML = pendingShopping.length > 0
+        ? pendingShopping.map(renderShopItem).join("")
+        : '<div class="empty-box">Tu lista de la compra está vacía. Añade cosas arriba o díselo a Gemini.</div>';
+      els.shoppingDoneList.innerHTML = doneShopping.map(renderShopItem).join("");
+      els.shoppingClearDoneBtn.classList.toggle("hidden", doneShopping.length === 0);
     }
   }
 
@@ -1981,19 +2365,59 @@ const CONFIG = {
     const content = els.notesQuickInput.value.trim();
     if (!content || !supabaseClient) return;
     els.notesQuickInput.value = "";
-    const cat = currentNoteFilter !== "all" ? currentNoteFilter : "general";
+    const proj = ["trabajo", "casa", "familia", "personal"].includes(currentNoteFilter) ? currentNoteFilter : "personal";
+    const prio = currentNoteFilter === "alta" ? "alta" : "normal";
+    const due = currentNoteFilter === "today" ? getLocalYmd() : null;
     const { error } = await supabaseClient.from("inbox_notes").insert({
       content,
-      category: cat,
+      category: proj,
+      project: proj,
+      priority: prio,
+      due_date: due,
+      is_shopping: false,
       done: false
     });
     if (error) {
       showToast(`Error: ${error.message}`);
       return;
     }
-    showToast("Nota guardada.");
+    showToast("Tarea guardada.");
     await loadAgendaAndNotes();
   });
+
+  if (els.shoppingQuickForm) {
+    els.shoppingQuickForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const raw = els.shoppingQuickInput.value.trim();
+      if (!raw || !supabaseClient) return;
+      els.shoppingQuickInput.value = "";
+      const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+      const rows = (parts.length > 0 ? parts : [raw]).map((content) => ({
+        content,
+        category: "compras",
+        project: "compras",
+        priority: "normal",
+        is_shopping: true,
+        done: false
+      }));
+      const { error } = await supabaseClient.from("inbox_notes").insert(rows);
+      if (error) {
+        showToast(`Error: ${error.message}`);
+        return;
+      }
+      showToast(rows.length > 1 ? `${rows.length} productos añadidos.` : "Añadido a la compra.");
+      await loadAgendaAndNotes();
+    });
+  }
+
+  if (els.shoppingClearDoneBtn) {
+    els.shoppingClearDoneBtn.addEventListener("click", async () => {
+      if (!supabaseClient) return;
+      await supabaseClient.from("inbox_notes").delete().eq("is_shopping", true).eq("done", true);
+      showToast("Productos comprados limpiados.");
+      await loadAgendaAndNotes();
+    });
+  }
 
   document.getElementById("notes-filters").addEventListener("click", (ev) => {
     const pill = ev.target.closest("[data-cat]");
@@ -2074,30 +2498,56 @@ const CONFIG = {
 
   function openNoteModal(existingNote = null) {
     const remindVal = existingNote?.remind_at ? toDatetimeLocalInput(existingNote.remind_at) : "";
-    const cat = existingNote?.category || "general";
+    const proj = existingNote?.project || existingNote?.category || "personal";
+    const prio = existingNote?.priority || "normal";
+    const due = existingNote?.due_date || "";
+    const rec = existingNote?.recurrence || "";
     openModal(
-      existingNote ? "Editar nota" : "Nueva nota rápida",
+      existingNote ? "Editar tarea / nota" : "Nueva tarea",
       `
       <form id="modal-note-form" class="stack-form">
         <div class="field">
           <label for="m-note-content">Contenido</label>
-          <input id="m-note-content" type="text" required value="${escapeHtml(existingNote?.content || "")}" placeholder="Ej. Comprar pañales" />
+          <input id="m-note-content" type="text" required value="${escapeHtml(existingNote?.content || "")}" placeholder="Ej. Pedir cita dentista" />
         </div>
         <div class="field-row">
           <div class="field">
-            <label for="m-note-cat">Categoría</label>
-            <select id="m-note-cat">
-              ${["general", "compras", "familia", "trabajo", "salud", "ideas"]
-                .map((c) => `<option value="${c}" ${cat === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
+            <label for="m-note-proj">Proyecto / Área</label>
+            <select id="m-note-proj">
+              ${["personal", "trabajo", "casa", "familia", "viajes", "salud", "compras"]
+                .map((c) => `<option value="${c}" ${proj === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
                 .join("")}
             </select>
           </div>
           <div class="field">
-            <label for="m-note-remind">Recordar (opcional)</label>
-            <input id="m-note-remind" type="datetime-local" value="${escapeHtml(remindVal)}" />
+            <label for="m-note-prio">Prioridad</label>
+            <select id="m-note-prio">
+              <option value="alta" ${prio === "alta" ? "selected" : ""}>🔥 Alta</option>
+              <option value="normal" ${prio === "normal" ? "selected" : ""}>Normal</option>
+              <option value="baja" ${prio === "baja" ? "selected" : ""}>Baja</option>
+            </select>
           </div>
         </div>
-        <button class="btn btn-primary btn-block" type="submit">${existingNote ? "Guardar cambios" : "Guardar nota"}</button>
+        <div class="field-row">
+          <div class="field">
+            <label for="m-note-due">Fecha límite (opcional)</label>
+            <input id="m-note-due" type="date" value="${escapeHtml(due)}" />
+          </div>
+          <div class="field">
+            <label for="m-note-rec">Recurrencia</label>
+            <select id="m-note-rec">
+              <option value="" ${rec === "" ? "selected" : ""}>Sin repetición</option>
+              <option value="daily" ${rec === "daily" ? "selected" : ""}>Diaria</option>
+              <option value="weekly" ${rec === "weekly" ? "selected" : ""}>Semanal</option>
+              <option value="monthly" ${rec === "monthly" ? "selected" : ""}>Mensual</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="m-note-remind">Aviso Push (opcional)</label>
+          <input id="m-note-remind" type="datetime-local" value="${escapeHtml(remindVal)}" />
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">${existingNote ? "Guardar cambios" : "Guardar tarea"}</button>
       </form>
       `
     );
@@ -2105,9 +2555,17 @@ const CONFIG = {
     document.getElementById("modal-note-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const rawRemind = document.getElementById("m-note-remind").value;
+      const projVal = document.getElementById("m-note-proj").value;
+      const recVal = document.getElementById("m-note-rec").value || null;
+      const dueVal = document.getElementById("m-note-due").value || null;
       const fields = {
         content: document.getElementById("m-note-content").value.trim(),
-        category: document.getElementById("m-note-cat").value,
+        category: projVal,
+        project: projVal,
+        priority: document.getElementById("m-note-prio").value,
+        due_date: dueVal,
+        recurrence: recVal,
+        is_shopping: projVal === "compras" ? true : Boolean(existingNote?.is_shopping),
         remind_at: rawRemind ? new Date(rawRemind).toISOString() : null
       };
       const query = existingNote
@@ -2119,7 +2577,7 @@ const CONFIG = {
         return;
       }
       closeModal();
-      showToast(existingNote ? "Nota actualizada." : "Nota guardada.");
+      showToast(existingNote ? "Tarea actualizada." : "Tarea guardada.");
       await loadAgendaAndNotes();
     });
   }
@@ -2168,13 +2626,40 @@ const CONFIG = {
     }
   };
 
+  const shiftYmdRecurrence = (ymd, rec) => {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? new Date(`${ymd}T12:00:00Z`) : new Date();
+    if (rec === "daily") d.setUTCDate(d.getUTCDate() + 1);
+    else if (rec === "weekly") d.setUTCDate(d.getUTCDate() + 7);
+    else if (rec === "monthly") d.setUTCMonth(d.getUTCMonth() + 1);
+    return d.toISOString().slice(0, 10);
+  };
+
   const handleNotesContainerChange = async (ev) => {
     const checkbox = ev.target.closest("input[data-action='toggle-note']");
     if (!checkbox || !supabaseClient) return;
-    await supabaseClient
-      .from("inbox_notes")
-      .update({ done: checkbox.checked })
-      .eq("id", checkbox.getAttribute("data-id"));
+    const noteId = checkbox.getAttribute("data-id");
+    const existing = cachedNotes.find((n) => n.id === noteId);
+    await supabaseClient.from("inbox_notes").update({ done: checkbox.checked }).eq("id", noteId);
+    if (checkbox.checked && existing?.recurrence && !existing?.is_shopping) {
+      const nextDue = shiftYmdRecurrence(existing.due_date || getLocalYmd(), existing.recurrence);
+      let nextRemind = null;
+      if (existing.remind_at) {
+        const prevIso = new Date(existing.remind_at).toISOString();
+        nextRemind = `${shiftYmdRecurrence(prevIso.slice(0, 10), existing.recurrence)}T${prevIso.slice(11)}`;
+      }
+      await supabaseClient.from("inbox_notes").insert({
+        content: existing.content,
+        category: existing.category || "personal",
+        project: existing.project || "personal",
+        priority: existing.priority || "normal",
+        due_date: nextDue,
+        recurrence: existing.recurrence,
+        is_shopping: false,
+        remind_at: nextRemind,
+        done: false
+      });
+      showToast(`Siguiente repetición programada para ${formatDateOnly(nextDue)}.`);
+    }
     await loadAgendaAndNotes();
   };
 
@@ -2182,6 +2667,312 @@ const CONFIG = {
   els.notesList.addEventListener("change", handleNotesContainerChange);
   els.notesDoneList.addEventListener("click", handleNotesContainerClick);
   els.notesDoneList.addEventListener("change", handleNotesContainerChange);
+  if (els.shoppingList) {
+    els.shoppingList.addEventListener("click", handleNotesContainerClick);
+    els.shoppingList.addEventListener("change", handleNotesContainerChange);
+  }
+  if (els.shoppingDoneList) {
+    els.shoppingDoneList.addEventListener("click", handleNotesContainerClick);
+    els.shoppingDoneList.addEventListener("change", handleNotesContainerChange);
+  }
+
+  // ============================================================================
+  // HÁBITOS DIARIOS & MEMORIA PERSISTENTE (FASE 1)
+  // ============================================================================
+  function computeHabitStreak(habitId) {
+    const set = new Set(
+      (cachedHabitLogs || [])
+        .filter((l) => l.habit_id === habitId && l.completed)
+        .map((l) => l.log_date)
+    );
+    let streak = 0;
+    const todayYmd = getLocalYmd();
+    let offset = set.has(todayYmd) ? 0 : 1;
+    while (offset < 45) {
+      const ymd = getLocalYmd(new Date(Date.now() - offset * 24 * 3600 * 1000));
+      if (!set.has(ymd)) break;
+      streak += 1;
+      offset += 1;
+    }
+    return { streak, doneDates: set };
+  }
+
+  async function toggleHabitForToday(habitId, markDone) {
+    if (!supabaseClient || !habitId) return;
+    const todayYmd = getLocalYmd();
+    if (markDone) {
+      const { error } = await supabaseClient
+        .from("habit_logs")
+        .upsert({ habit_id: habitId, log_date: todayYmd, completed: true }, { onConflict: "habit_id,log_date" });
+      if (error) {
+        showToast(`Error: ${error.message}`);
+        return;
+      }
+      showToast("Hábito registrado hoy.");
+    } else {
+      const { error } = await supabaseClient
+        .from("habit_logs")
+        .delete()
+        .eq("habit_id", habitId)
+        .eq("log_date", todayYmd);
+      if (error) {
+        showToast(`Error: ${error.message}`);
+        return;
+      }
+    }
+    await loadHabitsAndMemory();
+  }
+
+  function renderHabitsList() {
+    if (!els.habitsList) return;
+    if (!cachedHabits || cachedHabits.length === 0) {
+      els.habitsList.innerHTML = '<div class="empty-box">No tienes hábitos configurados. Pulsa <strong>+ Hábito</strong> para empezar.</div>';
+      return;
+    }
+    const todayYmd = getLocalYmd();
+    const last7 = Array.from({ length: 7 }, (_, i) => {
+      const dt = new Date(Date.now() - (6 - i) * 24 * 3600 * 1000);
+      return {
+        ymd: getLocalYmd(dt),
+        lbl: ["D", "L", "M", "X", "J", "V", "S"][dt.getDay()]
+      };
+    });
+
+    els.habitsList.innerHTML = cachedHabits
+      .map((h) => {
+        const { streak, doneDates } = computeHabitStreak(h.id);
+        const doneToday = doneDates.has(todayYmd);
+        const dotsHtml = last7
+          .map(
+            (d) =>
+              `<span class="habit-day-dot ${doneDates.has(d.ymd) ? "is-done" : ""}" title="${d.ymd}">${d.lbl}</span>`
+          )
+          .join("");
+        return `
+          <article class="item-card ${doneToday ? "is-highlight" : ""}">
+            <div class="item-top">
+              <div>
+                <h3 class="item-title">${escapeHtml(h.icon || "✅")} ${escapeHtml(h.name)}</h3>
+                <div class="item-meta">Meta: ${h.target_per_week || 7} días/sem · Racha: <strong>🔥 ${streak} días</strong></div>
+                <div class="habit-dots-row">${dotsHtml}</div>
+              </div>
+              <div class="btn-group" style="flex-direction:column; align-items:flex-end;">
+                <button class="btn ${doneToday ? "btn-primary" : "btn-secondary"} btn-sm" type="button" data-action="toggle-habit-today" data-id="${escapeHtml(h.id)}" data-done="${doneToday ? "1" : "0"}">${doneToday ? "✓ Hecho hoy" : "Marcar hoy"}</button>
+                <div class="btn-group">
+                  <button class="btn btn-secondary btn-sm" type="button" data-action="edit-habit" data-id="${escapeHtml(h.id)}">Editar</button>
+                  <button class="btn btn-danger btn-sm" type="button" data-action="delete-habit" data-id="${escapeHtml(h.id)}">✕</button>
+                </div>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  function renderMemoryList() {
+    if (!els.memoryList) return;
+    const q = memoryFilterText.trim().toLowerCase();
+    const list = (cachedMemories || []).filter(
+      (m) =>
+        !q ||
+        String(m.topic || "").toLowerCase().includes(q) ||
+        String(m.content || "").toLowerCase().includes(q) ||
+        String(m.category || "").toLowerCase().includes(q)
+    );
+    if (list.length === 0) {
+      els.memoryList.innerHTML = q
+        ? `<div class="empty-box">Sin recuerdos que coincidan con «${escapeHtml(memoryFilterText)}».</div>`
+        : '<div class="empty-box">Tu bóveda de memoria está vacía. Pulsa <strong>+ Recuerdo</strong> o dile a Gemini «recuerda que...».</div>';
+      return;
+    }
+    els.memoryList.innerHTML = list
+      .map(
+        (m) => `
+        <article class="item-card ${m.pinned ? "is-highlight" : ""}">
+          <div class="item-top">
+            <div style="min-width:0; flex:1;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <h3 class="item-title" style="margin:0;">${escapeHtml(m.topic)}</h3>
+                <span class="badge badge-accent">${escapeHtml(m.category || "personal")}</span>
+              </div>
+              <div class="item-meta" style="margin-top:4px; color:var(--text-primary);">${escapeHtml(m.content)}</div>
+            </div>
+            <div class="btn-group">
+              <button class="memory-pin-btn" type="button" data-action="pin-memory" data-id="${escapeHtml(m.id)}" data-pinned="${m.pinned ? "1" : "0"}" title="Fijar">${m.pinned ? "📌" : "📍"}</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="edit-memory" data-id="${escapeHtml(m.id)}">Editar</button>
+              <button class="btn btn-danger btn-sm" type="button" data-action="delete-memory" data-id="${escapeHtml(m.id)}">✕</button>
+            </div>
+          </div>
+        </article>
+      `
+      )
+      .join("");
+  }
+
+  async function loadHabitsAndMemory() {
+    if (!supabaseClient) return;
+    const lookbackYmd = getLocalYmd(new Date(Date.now() - 40 * 24 * 3600 * 1000));
+    const [habRes, logRes, memRes] = await Promise.all([
+      supabaseClient.from("habits").select("*").eq("active", true).order("sort_order", { ascending: true }),
+      supabaseClient.from("habit_logs").select("*").gte("log_date", lookbackYmd).order("log_date", { ascending: false }),
+      supabaseClient.from("twin_memory").select("*").order("pinned", { ascending: false }).order("updated_at", { ascending: false }).limit(80)
+    ]);
+
+    if (!habRes.error) cachedHabits = habRes.data || [];
+    if (!logRes.error) cachedHabitLogs = logRes.data || [];
+    if (!memRes.error) cachedMemories = memRes.data || [];
+    renderDailyHabitsStrip();
+    renderHabitsList();
+    renderMemoryList();
+  }
+
+  function openHabitModal(existing = null) {
+    openModal(
+      existing ? "Editar hábito" : "Nuevo hábito diario",
+      `
+      <form id="modal-habit-form" class="stack-form">
+        <div class="field-row">
+          <div class="field" style="flex:0 0 80px;">
+            <label for="m-hab-icon">Icono</label>
+            <input id="m-hab-icon" type="text" value="${escapeHtml(existing?.icon || "✅")}" />
+          </div>
+          <div class="field" style="flex:1;">
+            <label for="m-hab-name">Nombre</label>
+            <input id="m-hab-name" type="text" required value="${escapeHtml(existing?.name || "")}" placeholder="Ej. Leer 20 min" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="m-hab-target">Objetivo días/semana (1-7)</label>
+          <input id="m-hab-target" type="number" min="1" max="7" value="${existing?.target_per_week || 7}" />
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">${existing ? "Guardar cambios" : "Crear hábito"}</button>
+      </form>
+      `
+    );
+    document.getElementById("modal-habit-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const fields = {
+        icon: document.getElementById("m-hab-icon").value.trim() || "✅",
+        name: document.getElementById("m-hab-name").value.trim(),
+        target_per_week: Math.min(7, Math.max(1, Number(document.getElementById("m-hab-target").value) || 7)),
+        active: true
+      };
+      const q = existing
+        ? supabaseClient.from("habits").update(fields).eq("id", existing.id)
+        : supabaseClient.from("habits").insert(fields);
+      const { error } = await q;
+      if (error) {
+        showToast(`Error: ${error.message}`);
+        return;
+      }
+      closeModal();
+      showToast(existing ? "Hábito actualizado." : "Hábito creado.");
+      await loadHabitsAndMemory();
+    });
+  }
+
+  if (els.addHabitFab) els.addHabitFab.addEventListener("click", () => openHabitModal(null));
+  if (els.habitsList) {
+    els.habitsList.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button[data-action]");
+      if (!btn || !supabaseClient) return;
+      const action = btn.getAttribute("data-action");
+      const id = btn.getAttribute("data-id");
+      if (action === "toggle-habit-today") {
+        await toggleHabitForToday(id, btn.getAttribute("data-done") !== "1");
+      } else if (action === "edit-habit") {
+        const h = cachedHabits.find((x) => x.id === id);
+        if (h) openHabitModal(h);
+      } else if (action === "delete-habit") {
+        await supabaseClient.from("habits").update({ active: false }).eq("id", id);
+        showToast("Hábito archivado.");
+        await loadHabitsAndMemory();
+      }
+    });
+  }
+
+  function openMemoryModal(existing = null) {
+    const cat = existing?.category || "personal";
+    openModal(
+      existing ? "Editar recuerdo" : "Guardar en Memoria del Gemelo",
+      `
+      <form id="modal-mem-form" class="stack-form">
+        <div class="field-row">
+          <div class="field" style="flex:1;">
+            <label for="m-mem-topic">Tema / Clave</label>
+            <input id="m-mem-topic" type="text" required value="${escapeHtml(existing?.topic || "")}" placeholder="Ej. Talla zapatillas, Póliza coche..." />
+          </div>
+          <div class="field" style="flex:0 0 130px;">
+            <label for="m-mem-cat">Categoría</label>
+            <select id="m-mem-cat">
+              ${["personal", "salud", "familia", "vehiculo", "finanzas", "running", "preferencias"]
+                .map((c) => `<option value="${c}" ${cat === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
+                .join("")}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="m-mem-content">Detalle que Gemini recordará siempre</label>
+          <textarea id="m-mem-content" rows="3" required placeholder="Ej. 43 EU en Nike Pegasus / Asics Novablast">${escapeHtml(existing?.content || "")}</textarea>
+        </div>
+        <label class="remember-row">
+          <input id="m-mem-pinned" type="checkbox" ${existing?.pinned ? "checked" : ""} />
+          <span>Fijar como dato prioritario arriba del todo</span>
+        </label>
+        <button class="btn btn-primary btn-block" type="submit">${existing ? "Guardar cambios" : "Guardar en memoria"}</button>
+      </form>
+      `
+    );
+    document.getElementById("modal-mem-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const fields = {
+        topic: document.getElementById("m-mem-topic").value.trim(),
+        category: document.getElementById("m-mem-cat").value,
+        content: document.getElementById("m-mem-content").value.trim(),
+        pinned: document.getElementById("m-mem-pinned").checked
+      };
+      const q = existing
+        ? supabaseClient.from("twin_memory").update(fields).eq("id", existing.id)
+        : supabaseClient.from("twin_memory").insert(fields);
+      const { error } = await q;
+      if (error) {
+        showToast(`Error: ${error.message}`);
+        return;
+      }
+      closeModal();
+      showToast("Guardado en la memoria del Gemelo.");
+      await loadHabitsAndMemory();
+    });
+  }
+
+  if (els.addMemoryFab) els.addMemoryFab.addEventListener("click", () => openMemoryModal(null));
+  if (els.memorySearchInput) {
+    els.memorySearchInput.addEventListener("input", () => {
+      memoryFilterText = els.memorySearchInput.value || "";
+      renderMemoryList();
+    });
+  }
+  if (els.memoryList) {
+    els.memoryList.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button[data-action]");
+      if (!btn || !supabaseClient) return;
+      const action = btn.getAttribute("data-action");
+      const id = btn.getAttribute("data-id");
+      if (action === "pin-memory") {
+        const pinned = btn.getAttribute("data-pinned") === "1";
+        await supabaseClient.from("twin_memory").update({ pinned: !pinned }).eq("id", id);
+        await loadHabitsAndMemory();
+      } else if (action === "edit-memory") {
+        const m = cachedMemories.find((x) => x.id === id);
+        if (m) openMemoryModal(m);
+      } else if (action === "delete-memory") {
+        await supabaseClient.from("twin_memory").delete().eq("id", id);
+        showToast("Eliminado de la memoria.");
+        await loadHabitsAndMemory();
+      }
+    });
+  }
 
   // ============================================================================
   // RUNNING (SAN SILVESTRE VALLECANA SUB 45 + ADAPTACIÓN IA)
@@ -2236,7 +3027,7 @@ const CONFIG = {
     updateRaceCountdown();
     const todayIso = getLocalYmd();
 
-    const [allPlanRes, planRes, actRes] = await Promise.all([
+    const [allPlanRes, planRes, actRes, healthRes] = await Promise.all([
       supabaseClient.from("training_plan").select("id, status"),
       supabaseClient
         .from("training_plan")
@@ -2248,8 +3039,33 @@ const CONFIG = {
         .from("running_activities")
         .select("*")
         .order("activity_date", { ascending: false })
-        .limit(15)
+        .limit(15),
+      supabaseClient
+        .from("health_daily_metrics")
+        .select("*")
+        .order("metric_date", { ascending: false })
+        .limit(1)
     ]);
+
+    if (els.healthMetricsCard) {
+      const hm = !healthRes.error && healthRes.data?.[0];
+      cachedHealthMetrics = hm ? [hm] : [];
+      if (hm) {
+        const pills = [];
+        if (hm.steps != null) pills.push(`<span class="metric-pill">👣 <strong>${Number(hm.steps).toLocaleString("es-ES")}</strong> pasos</span>`);
+        if (hm.sleep_hours != null) pills.push(`<span class="metric-pill">😴 Sueño: <strong>${hm.sleep_hours} h</strong></span>`);
+        if (hm.resting_hr != null) pills.push(`<span class="metric-pill">❤️ Reposo: <strong>${hm.resting_hr} ppm</strong></span>`);
+        if (hm.hrv_ms != null) pills.push(`<span class="metric-pill">⚡ VFC: <strong>${hm.hrv_ms} ms</strong></span>`);
+        if (hm.weight_kg != null) pills.push(`<span class="metric-pill">⚖️ <strong>${hm.weight_kg} kg</strong></span>`);
+        els.healthMetricsCard.classList.toggle("hidden", pills.length === 0);
+        els.healthMetricsCard.innerHTML = pills.length > 0
+          ? `<div class="item-top"><strong class="item-title">Apple Health · ${escapeHtml(formatDateOnly(hm.metric_date))}</strong><span class="badge badge-accent">Auto iOS</span></div><div class="metrics-row">${pills.join("")}</div>`
+          : "";
+      } else {
+        els.healthMetricsCard.classList.add("hidden");
+        els.healthMetricsCard.innerHTML = "";
+      }
+    }
 
     const allPlanRows = allPlanRes.data || [];
     const totalCount = allPlanRows.length || 9;
@@ -2410,46 +3226,7 @@ const CONFIG = {
     );
   });
 
-  document.getElementById("apple-fitness-btn").addEventListener("click", () => {
-    const endpoint = `${CONFIG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/${CONFIG.APPLE_HEALTH_FUNCTION}`;
-    openModal(
-      "Conectar Apple Fitness (Atajos iPhone)",
-      `
-      <div class="stack-form">
-        <p class="item-meta" style="margin:0;">
-          Con la app nativa <strong>Atajos (Shortcuts)</strong> tu Apple Watch enviará cada carrera automáticamente al terminar:
-        </p>
-        <ol class="steps-list">
-          <li>Abre <strong>Atajos -> Automatización -> + -> Entreno</strong> (Cuando finalice: <em>Correr</em>, Ejecutar de inmediato).</li>
-          <li>Añade <strong>Buscar muestras de Salud</strong> o <strong>Obtener detalles de Entreno</strong> (Distancia, Duración, FC media).</li>
-          <li>Añade <strong>Obtener contenido de URL</strong> con método <strong>POST</strong> hacia:</li>
-        </ol>
-        <div class="code-box" id="af-endpoint-box">${escapeHtml(endpoint)}</div>
-        <button id="copy-af-url" class="btn btn-secondary btn-sm" type="button">Copiar URL del webhook</button>
-        <div class="code-box">Cabecera (Header):
-x-apple-health-secret: TU_APPLE_HEALTH_SECRET
-
-Cuerpo JSON:
-{
-  "name": "Carrera Apple Watch",
-  "distance_km": [Distancia],
-  "duration_min": [Duración en min],
-  "avg_hr": [FC media],
-  "source": "apple_fitness"
-}</div>
-      </div>
-      `
-    );
-
-    document.getElementById("copy-af-url").addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(endpoint);
-        showToast("URL copiada al portapapeles.");
-      } catch {
-        showToast("Copia la URL manualmente del recuadro.");
-      }
-    });
-  });
+  document.getElementById("apple-fitness-btn").addEventListener("click", openIosShortcutsModal);
 
   document.getElementById("adapt-plan-btn").addEventListener("click", () => {
     const quickTags = [
@@ -3149,7 +3926,12 @@ Cuerpo JSON:
 
   async function refreshAllData() {
     await loadRunning();
-    await Promise.all([loadAgendaAndNotes(), loadPrices(), loadCrypto({ withLivePrices: activeTab === "crypto" })]);
+    await Promise.all([
+      loadAgendaAndNotes(),
+      loadHabitsAndMemory(),
+      loadPrices(),
+      loadCrypto({ withLivePrices: activeTab === "crypto" })
+    ]);
   }
 
   initAuth();
