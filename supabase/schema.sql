@@ -160,7 +160,7 @@ create table if not exists public.push_subscriptions (
 );
 
 -- -----------------------------------------------------------------------------
--- 7. running_activities: Carreras sincronizadas desde Strava
+-- 7. running_activities: Carreras sincronizadas desde Strava / Intervals.icu
 -- -----------------------------------------------------------------------------
 create table if not exists public.running_activities (
   id uuid primary key default gen_random_uuid(),
@@ -175,6 +175,21 @@ create table if not exists public.running_activities (
   avg_hr numeric,
   max_hr numeric,
   elevation_gain numeric,
+  avg_watts numeric,
+  weighted_avg_watts numeric,
+  max_watts numeric,
+  avg_cadence numeric,
+  avg_stride_length_m numeric,
+  ground_contact_time_ms numeric,
+  vertical_oscillation_cm numeric,
+  elev_high numeric,
+  elev_low numeric,
+  calories integer,
+  suffer_score numeric,
+  splits_json jsonb,
+  hr_zones_json jsonb,
+  streams_json jsonb,
+  device_name text,
   rpe_notes text,
   created_at timestamptz default now()
 );
@@ -227,10 +242,26 @@ create trigger trg_twin_memory_updated_at
   for each row execute function public.set_updated_at();
 
 -- -----------------------------------------------------------------------------
--- 10. chat_messages: Historial persistente en la nube
+-- 10. chat_conversations y chat_messages: Historial multi-hilo en la nube
 -- -----------------------------------------------------------------------------
+create table if not exists public.chat_conversations (
+  id uuid primary key default gen_random_uuid(),
+  title text not null default 'Nueva conversación',
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);
+
+create index if not exists idx_chat_conversations_updated
+  on public.chat_conversations (updated_at desc);
+
+drop trigger if exists trg_chat_conversations_updated_at on public.chat_conversations;
+create trigger trg_chat_conversations_updated_at
+  before update on public.chat_conversations
+  for each row execute function public.set_updated_at();
+
 create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
+  conversation_id uuid references public.chat_conversations(id) on delete cascade,
   role text not null check (role in ('user', 'assistant')),
   content text not null,
   executed jsonb default '[]'::jsonb,
@@ -240,6 +271,9 @@ create table if not exists public.chat_messages (
 
 create index if not exists idx_chat_messages_created
   on public.chat_messages (created_at desc);
+
+create index if not exists idx_chat_messages_conv_created
+  on public.chat_messages (conversation_id, created_at desc);
 
 -- -----------------------------------------------------------------------------
 -- 11. habits y habit_logs: Seguimiento de hábitos diarios
@@ -306,6 +340,68 @@ create table if not exists public.gmail_processed (
 create index if not exists idx_gmail_processed_created
   on public.gmail_processed (created_at desc);
 
+-- -----------------------------------------------------------------------------
+-- 14. Radar Crypto X (Twitter): Perfiles, Posts y Resumen Diario IA
+-- -----------------------------------------------------------------------------
+create table if not exists public.crypto_x_profiles (
+  id uuid primary key default gen_random_uuid(),
+  handle text unique not null,
+  display_name text,
+  category text default 'general',
+  rss_url text,
+  notes text,
+  active boolean default true,
+  last_fetched_at timestamptz,
+  created_at timestamptz default now()
+);
+
+create index if not exists idx_crypto_x_profiles_active
+  on public.crypto_x_profiles (active, handle);
+
+insert into public.crypto_x_profiles (handle, display_name, category, active)
+values
+  ('realalphawhale', 'RealAlphaWhale', 'Whales & Alpha', true),
+  ('royalkane_x', 'RoyalKane_X', 'Trading & Predicciones', true)
+on conflict (handle) do nothing;
+
+create table if not exists public.crypto_x_posts (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid references public.crypto_x_profiles(id) on delete cascade,
+  tweet_id text unique not null,
+  handle text not null,
+  content text not null,
+  posted_at timestamptz,
+  url text,
+  likes integer default 0,
+  retweets integer default 0,
+  fetched_at timestamptz default now()
+);
+
+create index if not exists idx_crypto_x_posts_posted
+  on public.crypto_x_posts (posted_at desc, handle);
+
+create table if not exists public.crypto_daily_digests (
+  id uuid primary key default gen_random_uuid(),
+  digest_date date unique not null,
+  market_sentiment text default 'neutral' check (market_sentiment in ('alcista', 'bajista', 'mixto', 'neutral')),
+  headline text not null,
+  bullets jsonb default '[]'::jsonb,
+  predictions jsonb default '[]'::jsonb,
+  by_profile jsonb default '[]'::jsonb,
+  posts_analyzed integer default 0,
+  model_used text,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);
+
+create index if not exists idx_crypto_daily_digests_date
+  on public.crypto_daily_digests (digest_date desc);
+
+drop trigger if exists trg_crypto_daily_digests_updated_at on public.crypto_daily_digests;
+create trigger trg_crypto_daily_digests_updated_at
+  before update on public.crypto_daily_digests
+  for each row execute function public.set_updated_at();
+
 -- =============================================================================
 -- ROW LEVEL SECURITY (RLS)
 -- =============================================================================
@@ -320,11 +416,15 @@ alter table public.push_subscriptions enable row level security;
 alter table public.running_activities enable row level security;
 alter table public.training_plan enable row level security;
 alter table public.twin_memory enable row level security;
+alter table public.chat_conversations enable row level security;
 alter table public.chat_messages enable row level security;
 alter table public.habits enable row level security;
 alter table public.habit_logs enable row level security;
 alter table public.health_daily_metrics enable row level security;
 alter table public.gmail_processed enable row level security;
+alter table public.crypto_x_profiles enable row level security;
+alter table public.crypto_x_posts enable row level security;
+alter table public.crypto_daily_digests enable row level security;
 
 -- published_catalog: lectura pública de activas; escritura solo autenticado
 drop policy if exists "published_catalog_public_select" on public.published_catalog;
@@ -425,6 +525,10 @@ drop policy if exists "twin_memory_auth_all" on public.twin_memory;
 create policy "twin_memory_auth_all"
   on public.twin_memory for all to authenticated using (true) with check (true);
 
+drop policy if exists "chat_conversations_auth_all" on public.chat_conversations;
+create policy "chat_conversations_auth_all"
+  on public.chat_conversations for all to authenticated using (true) with check (true);
+
 drop policy if exists "chat_messages_auth_all" on public.chat_messages;
 create policy "chat_messages_auth_all"
   on public.chat_messages for all to authenticated using (true) with check (true);
@@ -444,6 +548,18 @@ create policy "health_daily_metrics_auth_all"
 drop policy if exists "gmail_processed_auth_all" on public.gmail_processed;
 create policy "gmail_processed_auth_all"
   on public.gmail_processed for all to authenticated using (true) with check (true);
+
+drop policy if exists "crypto_x_profiles_auth_all" on public.crypto_x_profiles;
+create policy "crypto_x_profiles_auth_all"
+  on public.crypto_x_profiles for all to authenticated using (true) with check (true);
+
+drop policy if exists "crypto_x_posts_auth_all" on public.crypto_x_posts;
+create policy "crypto_x_posts_auth_all"
+  on public.crypto_x_posts for all to authenticated using (true) with check (true);
+
+drop policy if exists "crypto_daily_digests_auth_all" on public.crypto_daily_digests;
+create policy "crypto_daily_digests_auth_all"
+  on public.crypto_daily_digests for all to authenticated using (true) with check (true);
 
 -- Permisos explícitos de esquema y tablas para roles PostgREST (anon, authenticated, service_role)
 grant usage on schema public to anon, authenticated, service_role;

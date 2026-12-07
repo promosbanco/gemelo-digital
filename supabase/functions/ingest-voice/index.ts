@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v3.1";
+const EDGE_VERSION = "v6.0";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -8,13 +8,43 @@ const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const GEMINI_MODELS = [
-  "gemini-3.6-flash",
-  "gemini-3.5-flash",
+const GEMINI_FAST_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite",
   "gemini-3-flash-preview",
+];
+
+const GEMINI_SMART_MODELS = [
+  "gemini-3-flash-preview",
+  "gemini-flash-lite-latest",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
 ];
+
+const GEMINI_MODELS = GEMINI_FAST_MODELS;
+
+type GeminiModelMode = "auto" | "fast" | "pro";
+type GeminiAutoRoute = "auto-fast" | "auto-smart" | "fast" | "pro";
+
+function selectGeminiAutoModels(
+  modelMode: string | undefined,
+  opts: { text?: string; hasAudio?: boolean; hasImage?: boolean } = {},
+): { models: string[]; route: GeminiAutoRoute } {
+  const mode = (modelMode || "auto").toLowerCase().trim() as GeminiModelMode;
+  if (mode === "fast") return { models: GEMINI_FAST_MODELS, route: "fast" };
+  if (mode === "pro") return { models: GEMINI_SMART_MODELS, route: "pro" };
+
+  const txt = (opts.text || "").toLowerCase();
+  const isComplex =
+    Boolean(opts.hasAudio || opts.hasImage) ||
+    txt.length > 140 ||
+    /\b(plan|estrategia|analiza|compara|briefing|chollos?|entrenamiento|san silvestre|resumen|resume|explica|por qu[eé])\b/.test(txt);
+
+  return isComplex
+    ? { models: GEMINI_SMART_MODELS, route: "auto-smart" }
+    : { models: GEMINI_FAST_MODELS, route: "auto-fast" };
+}
 
 const MIGUEL_RUNNING_PROFILE = {
   target_race: "San Silvestre Vallecana 10K (31 diciembre 2026)",
@@ -141,6 +171,7 @@ interface GeminiResult {
   transcript?: string;
   reply: string;
   actions: IngestAction[];
+  follow_ups?: string[];
 }
 
 interface ChollometroDeal {
@@ -150,6 +181,8 @@ interface ChollometroDeal {
   price: number | null;
   price_text: string | null;
   store: string | null;
+  source_site: string;
+  is_editorial: boolean;
   category: string | null;
   temperature: number;
   image_url: string | null;
@@ -574,12 +607,14 @@ function formatPace(secPerKm: unknown): string {
   return `${mins}:${String(secs).padStart(2, "0")}/km`;
 }
 
-function extractGeminiJsonText(payload: Record<string, unknown>): string {
+function extractGeminiJsonText(payload: Record<string, unknown>): { text: string; finishReason: string } {
   const candidates = payload?.candidates as Array<{
+    finishReason?: string;
     content?: { parts?: Array<{ text?: string; thought?: boolean }> };
   }> | undefined;
+  const finishReason = String(candidates?.[0]?.finishReason || "");
   const parts = candidates?.[0]?.content?.parts ?? [];
-  const text = parts
+  let text = parts
     .filter((p) => !p.thought && typeof p.text === "string")
     .map((p) => p.text)
     .join("")
@@ -587,7 +622,10 @@ function extractGeminiJsonText(payload: Record<string, unknown>): string {
   if (!text) {
     throw new Error("Gemini devolvió una respuesta vacía.");
   }
-  return text;
+  if (text.startsWith("```")) {
+    text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  }
+  return { text, finishReason };
 }
 
 async function callGeminiStructured<T>(params: {
@@ -595,14 +633,17 @@ async function callGeminiStructured<T>(params: {
   systemPrompt: string;
   contents: Array<Record<string, unknown>>;
   schema: Record<string, unknown>;
+  models?: string[];
   temperature?: number;
+  maxOutputTokens?: number;
   timeoutMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
+  const modelList = params.models && params.models.length > 0 ? params.models : GEMINI_FAST_MODELS;
   let lastError = "Sin respuesta de Gemini";
-  for (let mIdx = 0; mIdx < GEMINI_MODELS.length; mIdx += 1) {
-    const model = GEMINI_MODELS[mIdx];
+  for (let mIdx = 0; mIdx < modelList.length; mIdx += 1) {
+    const model = modelList[mIdx];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`;
-    const perModelTimeout = Math.min(params.timeoutMs ?? 10000, Math.max(7000, 10000 - mIdx * 700));
+    const perModelTimeout = Math.min(params.timeoutMs ?? 8000, Math.max(6000, (params.timeoutMs ?? 8000) - mIdx * 500));
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const controller = new AbortController();
@@ -610,11 +651,12 @@ async function callGeminiStructured<T>(params: {
 
       try {
         const generationConfig: Record<string, unknown> = {
-          temperature: params.temperature ?? 0.25,
+          temperature: params.temperature ?? 0.2,
+          maxOutputTokens: params.maxOutputTokens ?? 1024,
           responseMimeType: "application/json",
           responseSchema: params.schema,
         };
-        if (!model.includes("2.5")) {
+        if (model.includes("flash-lite") || model.includes("3-flash-preview")) {
           generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
         }
 
@@ -632,8 +674,8 @@ async function callGeminiStructured<T>(params: {
         if (!response.ok) {
           const errorText = await response.text();
           lastError = `${model} HTTP ${response.status}: ${errorText.slice(0, 180)}`;
-          if ((response.status === 503 || response.status === 429) && attempt === 0) {
-            await new Promise((r) => setTimeout(r, 350));
+          if (response.status === 503 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 200));
             continue;
           }
           if (response.status === 404 || response.status === 429 || response.status === 503 || response.status === 400) {
@@ -643,9 +685,18 @@ async function callGeminiStructured<T>(params: {
         }
 
         const payload = (await response.json()) as Record<string, unknown>;
-        const rawJson = extractGeminiJsonText(payload);
-        const parsed = JSON.parse(rawJson) as T;
-        return { data: parsed, modelUsed: model };
+        const { text: rawJson, finishReason } = extractGeminiJsonText(payload);
+        if (finishReason === "MAX_TOKENS") {
+          lastError = `${model}: Respuesta JSON truncada (MAX_TOKENS)`;
+          break;
+        }
+        try {
+          const parsed = JSON.parse(rawJson) as T;
+          return { data: parsed, modelUsed: model };
+        } catch (parseErr) {
+          lastError = `${model}: JSON inválido (${formatError(parseErr)})`;
+          break;
+        }
       } catch (err) {
         lastError = `${model}: ${formatError(err)}`;
         break;
@@ -955,7 +1006,7 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const { todayDate } = formatNowInTimezone(timezone);
   const startWindowIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
   const in14DaysIso = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
-  const habitLookbackDate = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const habitLookbackDate = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
 
   const [
     agendaRes,
@@ -969,70 +1020,77 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
     habitsRes,
     habitLogsRes,
     healthRes,
+    cryptoDigestRes,
   ] = await Promise.all([
     supabase
       .from("agenda_events")
-      .select("id, title, event_date, notes, synced_google_cal")
+      .select("id, title, event_date, notes")
       .gte("event_date", startWindowIso)
       .lte("event_date", in14DaysIso)
       .order("event_date", { ascending: true })
-      .limit(20),
+      .limit(12),
     supabase
       .from("inbox_notes")
-      .select("*")
+      .select("id, content, category, priority, project, due_date, recurrence, remind_at, is_shopping")
       .eq("done", false)
       .order("created_at", { ascending: false })
-      .limit(35),
+      .limit(25),
     supabase
       .from("price_radar")
-      .select("*")
+      .select("product_name, category, target_price, min_temp")
       .eq("active", true)
-      .limit(12),
+      .limit(10),
     supabase
       .from("crypto_alerts")
       .select("symbol, condition, threshold")
       .eq("active", true)
-      .limit(10),
+      .limit(8),
     supabase
       .from("running_activities")
-      .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, rpe_notes, source")
+      .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, avg_watts, avg_cadence, rpe_notes")
       .order("activity_date", { ascending: false })
-      .limit(8),
+      .limit(5),
     supabase
       .from("training_plan")
-      .select("planned_date, session_type, description, target_distance_km, target_pace, status, ai_adaptation_reason")
+      .select("planned_date, session_type, description, target_distance_km, target_pace, status")
       .gte("planned_date", todayDate)
       .order("planned_date", { ascending: true })
-      .limit(9),
+      .limit(6),
     supabase
       .from("deal_findings")
-      .select("title, price_text, store, temperature, ai_verdict, url, found_at")
+      .select("title, price_text, store, temperature")
       .order("found_at", { ascending: false })
-      .limit(8),
+      .limit(6),
     supabase
       .from("twin_memory")
       .select("id, topic, content, category, pinned")
       .order("pinned", { ascending: false })
       .order("updated_at", { ascending: false })
-      .limit(35),
+      .limit(25),
     supabase
       .from("habits")
-      .select("id, name, icon, target_per_week")
+      .select("id, name, target_per_week")
       .eq("active", true)
       .order("sort_order", { ascending: true })
-      .limit(15),
+      .limit(12),
     supabase
       .from("habit_logs")
       .select("habit_id, log_date")
       .eq("completed", true)
       .gte("log_date", habitLookbackDate)
       .order("log_date", { ascending: false })
-      .limit(100),
+      .limit(50),
     supabase
       .from("health_daily_metrics")
-      .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg, active_kcal")
+      .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg")
       .order("metric_date", { ascending: false })
-      .limit(7),
+      .limit(3),
+    supabase
+      .from("crypto_daily_digests")
+      .select("digest_date, market_sentiment, headline, bullets, predictions")
+      .order("digest_date", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ]);
 
   const enrichEvent = (ev: Record<string, unknown>) => {
@@ -1042,9 +1100,8 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       title: ev.title,
       local_date: p.ymd,
       local_time: p.hm,
-      synced_google_cal: Boolean(ev.synced_google_cal),
     };
-    if (ev.notes) out.notes = String(ev.notes).slice(0, 140);
+    if (ev.notes) out.notes = String(ev.notes).slice(0, 100);
     return out;
   };
 
@@ -1055,15 +1112,14 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const rawNotes = (notesRes.data ?? []) as Array<Record<string, unknown>>;
   const shoppingList = rawNotes
     .filter((n) => Boolean(n.is_shopping))
-    .map((n) => ({ id: n.id, content: String(n.content || "").slice(0, 100) }));
+    .map((n) => ({ id: n.id, content: String(n.content || "").slice(0, 80) }));
   const pendingTasks = rawNotes
     .filter((n) => !n.is_shopping)
     .map((n) => ({
       id: n.id,
-      content: String(n.content || "").slice(0, 140),
-      category: n.category || "general",
-      priority: n.priority || "normal",
-      ...(n.project ? { project: n.project } : {}),
+      content: String(n.content || "").slice(0, 120),
+      ...(n.priority && n.priority !== "normal" ? { priority: n.priority } : {}),
+      ...(n.project && n.project !== "personal" ? { project: n.project } : {}),
       ...(n.due_date ? { due_date: n.due_date } : {}),
       ...(n.recurrence ? { recurrence: n.recurrence } : {}),
       ...(n.remind_at ? { remind_at: n.remind_at } : {}),
@@ -1076,7 +1132,9 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
     pace: formatPace(r.avg_pace_sec_km),
     min: r.moving_time_sec ? Math.round(Number(r.moving_time_sec) / 60) : null,
     ...(r.avg_hr ? { hr: r.avg_hr } : {}),
-    ...(r.rpe_notes ? { rpe: String(r.rpe_notes).slice(0, 140) } : {}),
+    ...(r.avg_watts ? { watts: r.avg_watts } : {}),
+    ...(r.avg_cadence ? { spm: r.avg_cadence } : {}),
+    ...(r.rpe_notes ? { rpe: String(r.rpe_notes).slice(0, 100) } : {}),
   }));
 
   const logsByHabit = new Map<string, string[]>();
@@ -1097,45 +1155,67 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
           id: h.id,
           name: h.name,
           done_today: dates.includes(todayDate),
-          logs_last_14d: dates.length,
+          logs_7d: dates.length,
         };
       });
 
-  return {
+  const compactHealth = (healthRes.error ? [] : (healthRes.data ?? [])).map((m) => {
+    const o: Record<string, unknown> = { date: m.metric_date };
+    if (m.steps != null) o.steps = m.steps;
+    if (m.sleep_hours != null) o.sleep = m.sleep_hours;
+    if (m.resting_hr != null) o.rhr = m.resting_hr;
+    if (m.hrv_ms != null) o.hrv = m.hrv_ms;
+    if (m.weight_kg != null) o.kg = m.weight_kg;
+    return o;
+  });
+
+  const out: Record<string, unknown> = {
     today_date: todayDate,
-    today_events: todayEvents,
-    upcoming_14d_events: upcomingEvents,
-    pending_notes: pendingTasks,
-    shopping_list: shoppingList,
-    twin_memory: memoryRes.error ? [] : (memoryRes.data ?? []),
-    habits_today: habitsSummary,
-    recent_health_metrics: healthRes.error ? [] : (healthRes.data ?? []),
-    watched_deals: (pricesRes.data ?? []).map((p) => ({
+    running_profile: MIGUEL_RUNNING_PROFILE,
+  };
+  if (todayEvents.length) out.today_events = todayEvents;
+  if (upcomingEvents.length) out.upcoming_14d_events = upcomingEvents;
+  if (pendingTasks.length) out.pending_notes = pendingTasks;
+  if (shoppingList.length) out.shopping_list = shoppingList;
+  if (!memoryRes.error && (memoryRes.data ?? []).length) out.twin_memory = memoryRes.data;
+  if (habitsSummary.length) out.habits_today = habitsSummary;
+  if (compactHealth.length) out.recent_health_metrics = compactHealth;
+  if ((pricesRes.data ?? []).length) {
+    out.watched_deals = (pricesRes.data ?? []).map((p) => ({
       product_name: p.product_name,
-      category: p.category || "todas",
+      ...(p.category && p.category !== "todas" ? { category: p.category } : {}),
       ...(p.target_price && Number(p.target_price) < 90000 ? { max_price: p.target_price } : {}),
-      min_temp: p.min_temp ?? 100,
-    })),
-    recent_deal_findings: dealsRes.error
-      ? []
-      : (dealsRes.data ?? []).map((d) => ({
-          title: String(d.title || "").slice(0, 100),
-          price: d.price_text,
-          store: d.store,
-          temp: d.temperature,
-        })),
-    active_crypto_alerts: cryptoRes.data ?? [],
-    recent_runs: recentRunsFormatted,
-    upcoming_training_plan: (planRes.data ?? []).map((pl) => ({
+    }));
+  }
+  if (!dealsRes.error && (dealsRes.data ?? []).length) {
+    out.recent_deal_findings = (dealsRes.data ?? []).map((d) => ({
+      title: String(d.title || "").slice(0, 80),
+      ...(d.price_text ? { price: d.price_text } : {}),
+      ...(d.store ? { store: d.store } : {}),
+    }));
+  }
+  if ((cryptoRes.data ?? []).length) out.active_crypto_alerts = cryptoRes.data;
+  if (!cryptoDigestRes.error && cryptoDigestRes.data) {
+    out.latest_crypto_x_digest = {
+      date: cryptoDigestRes.data.digest_date,
+      sentiment: cryptoDigestRes.data.market_sentiment,
+      headline: cryptoDigestRes.data.headline,
+      bullets: (cryptoDigestRes.data.bullets ?? []).slice(0, 6),
+      predictions: (cryptoDigestRes.data.predictions ?? []).slice(0, 6),
+    };
+  }
+  if (recentRunsFormatted.length) out.recent_runs = recentRunsFormatted;
+  if ((planRes.data ?? []).length) {
+    out.upcoming_training_plan = (planRes.data ?? []).map((pl) => ({
       date: pl.planned_date,
       session: pl.session_type,
       km: pl.target_distance_km,
       pace: pl.target_pace,
       status: pl.status,
-      desc: String(pl.description || "").slice(0, 140),
-    })),
-    running_profile: MIGUEL_RUNNING_PROFILE,
-  };
+      desc: String(pl.description || "").slice(0, 110),
+    }));
+  }
+  return out;
 }
 
 const GEMINI_RESPONSE_SCHEMA = {
@@ -1216,6 +1296,11 @@ const GEMINI_RESPONSE_SCHEMA = {
         required: ["type"],
       },
     },
+    follow_ups: {
+      type: "ARRAY",
+      description: "0 a 2 sugerencias cortísimas (2-4 palabras cada una) para seguir la conversación, ej. ['Ver mi semana', 'Añadir recordatorio'].",
+      items: { type: "STRING" },
+    },
   },
   required: ["reply", "actions"],
 };
@@ -1224,54 +1309,50 @@ async function askGeminiAssistant(params: {
   text: string;
   audioBase64?: string;
   audioMimeType?: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+  modelMode?: string;
   history: ChatHistoryItem[];
   timezone: string;
   contextData: Record<string, unknown>;
   geminiApiKey: string;
-}): Promise<{ result: GeminiResult; modelUsed: string }> {
+}): Promise<{ result: GeminiResult; modelUsed: string; autoRoute: GeminiAutoRoute }> {
   const { isoLocal, weekday } = formatNowInTimezone(params.timezone);
   const calendarRef = buildNext10DaysReference(params.timezone);
 
   const systemPrompt = [
-    "Eres el Gemelo Digital de Miguel. Respondes SIEMPRE en español, con inteligencia, precisión y MÁXIMA CONCISIÓN.",
-    `Fecha y hora actual exacta del usuario: ${isoLocal} (${weekday}), zona horaria: ${params.timezone}.`,
-    `Calendario de referencia exacto:\n${calendarRef.join(" | ")}`,
-    "Contexto real de Miguel (JSON con eventos, tareas, compra, memoria persistente, hábitos, salud Apple Health y plan Sub 45):",
-    JSON.stringify(params.contextData),
+    "Eres el Gemelo Digital de Miguel (Gemini). Respondes SIEMPRE en español, directo al dato, con MÁXIMA CONCISIÓN.",
+    `Ahora: ${isoLocal} (${weekday}), ${params.timezone}.`,
+    `Calendario 10d: ${calendarRef.join(" | ")}`,
+    `Contexto JSON de Miguel:\n${JSON.stringify(params.contextData)}`,
     "",
-    "Estilo obligatorio:",
-    "- Ve directo al grano: 2 a 4 frases cortas o bullets limpios. Cero relleno ('¡Claro!', 'Por supuesto', 'Con gusto').",
+    "REGLA DE ORO DE CONCISIÓN:",
+    "- Responde en 1–3 frases cortas o 2–4 bullets muy breves. Dato concreto primero.",
+    "- PROHIBIDO el relleno ('¡Claro!', 'Por supuesto', 'Con gusto', 'Aquí tienes', repetir la pregunta).",
+    "- Usa 'follow_ups' con 0–2 chips de 2–4 palabras solo si aportan valor real.",
     "- Entiende referencias implícitas del historial ('cámbialo a las 7', 'bórralo', '¿y el domingo?').",
-    "- Usa 'twin_memory' para responder preguntas sobre datos personales de Miguel y actualiza o añade hechos ahí cuando diga 'recuerda que...', tallas, matrículas, cumpleaños, preferencias o datos importantes.",
-    "- Para running: usa los datos reales de Miguel (San Silvestre Vallecana 31 dic, Sub 45 / 4:30-4:32/km, 2 días/sem Martes+Domingo, zonas Z2/Z3/Z4/10K, regla de pádel y métricas recientes de sueño/pulso).",
+    "- Usa 'twin_memory' para datos personales y guárdalos cuando diga 'recuerda que...' o datos clave.",
+    "- Si pregunta por crypto, X/Twitter, RealAlphaWhale o RoyalKane_X, usa 'latest_crypto_x_digest' del contexto.",
+    "- Si envía una IMAGEN: si es captura de Apple Fitness/Strava/Garmin, extrae distancia, duración, fecha y FC y emite 'log_run'; si es un ticket/reserva/cartel, emite 'agenda_event' o 'inbox_note'; si es un producto o precio, propón o crea 'price_radar'.",
     "",
     "REGLA CRÍTICA DE FECHAS Y HORAS:",
-    "- Cuando crees o modifiques un evento ('agenda_event', 'update_agenda_event') o recordatorio ('inbox_note'):",
-    "  RELLENA SIEMPRE `date_local` ('YYYY-MM-DD') y `time_local` ('HH:MM' en formato 24h, ej. '18:30', '09:00'), además de `event_date` con el offset correcto.",
-    "  NUNCA pongas la hora actual del reloj si el usuario indicó otra hora ('a las 5 de la tarde' = '17:00', 'a las 10' = '10:00'). Si no dice hora en una cita, usa '10:00'.",
+    "- En 'agenda_event', 'update_agenda_event' o 'inbox_note', RELLENA SIEMPRE `date_local` ('YYYY-MM-DD') y `time_local` ('HH:MM' 24h), además de `event_date` con offset local. NUNCA uses la hora actual salvo que diga 'ahora'.",
     "",
-    "Reglas de 'actions':",
-    "- 'agenda_event': citas con fecha/hora concreta (Google Calendar). Confirma fecha y hora exactas en 'reply'.",
-    "- 'update_agenda_event' / 'delete_agenda_event': usa el 'id' exacto de today_events/upcoming_14d_events.",
-    "- 'inbox_note': tareas o recordatorios personales (puedes fijar priority alta/normal/baja, due_date YYYY-MM-DD, project, recurrence daily/weekly/monthly, remind_date_local y remind_time_local).",
-    "- 'shopping_item': añadir uno o varios productos a la lista de la compra usando `items` (ej. ['leche', 'huevos', 'avena']).",
-    "- 'complete_note': usa el 'id' exacto de pending_notes o shopping_list si dice que ya hizo la tarea o ya compró algo.",
-    "- 'save_memory': guarda o actualiza un dato personal a largo plazo (`topic` corto + `content` detallado + `category` + opcional `pinned: true`).",
-    "- 'delete_memory': usa el `memory_id` exacto de twin_memory si pide olvidar un dato.",
-    "- 'complete_habit': registra como cumplido hoy un hábito existente (`habit_id` o `habit_name` de habits_today).",
-    "- 'create_habit': crea un nuevo hábito diario/semanal (`habit_name`, `icon`, `target_per_week`).",
-    "- 'price_radar': producto o categoría a vigilar estilo Chollómetro.",
-    "- 'crypto_alert': símbolo (BTC, ETH...), condition ('above', 'below', 'signal') y threshold.",
-    "- 'running_rpe' / 'log_run': sensaciones de entreno o carrera nueva.",
-    "- Si es solo una pregunta o conversación, devuelve actions: [].",
+    "Acciones disponibles:",
+    "- 'agenda_event' / 'update_agenda_event' / 'delete_agenda_event' (usa 'id' exacto).",
+    "- 'inbox_note' (priority, due_date YYYY-MM-DD, project, recurrence, remind_date_local, remind_time_local).",
+    "- 'shopping_item' (`items`: string[]), 'complete_note' (`note_id`).",
+    "- 'save_memory' (`topic`, `content`, `category`, `pinned`), 'delete_memory' (`memory_id`).",
+    "- 'complete_habit' / 'create_habit', 'price_radar', 'crypto_alert', 'running_rpe', 'log_run'.",
+    "- Si es solo consulta o charla, devuelve actions: [].",
   ].join("\n");
 
   const contents: Array<Record<string, unknown>> = [];
-  for (const item of params.history.slice(-14)) {
+  for (const item of params.history.slice(-10)) {
     if (!item?.content) continue;
     contents.push({
       role: item.role === "assistant" ? "model" : "user",
-      parts: [{ text: String(item.content).slice(0, 1200) }],
+      parts: [{ text: String(item.content).slice(0, 800) }],
     });
   }
 
@@ -1284,22 +1365,41 @@ async function askGeminiAssistant(params: {
       },
     });
   }
+  if (params.imageBase64 && params.imageMimeType) {
+    userParts.push({
+      inline_data: {
+        mime_type: params.imageMimeType,
+        data: params.imageBase64,
+      },
+    });
+  }
   userParts.push({
-    text: params.text || "Escucha el audio en español, transcríbelo en 'transcript', responde conciso en 'reply' y extrae 'actions' si aplica.",
+    text: params.text || (params.audioBase64
+      ? "Transcribe el audio en 'transcript', responde ultra conciso en 'reply' y extrae 'actions' si aplica."
+      : "Analiza la imagen, responde ultra conciso en 'reply' y extrae 'actions' si aplica."),
   });
   contents.push({ role: "user", parts: userParts });
+
+  const { models, route } = selectGeminiAutoModels(params.modelMode, {
+    text: params.text,
+    hasAudio: Boolean(params.audioBase64),
+    hasImage: Boolean(params.imageBase64),
+  });
 
   const { data, modelUsed } = await callGeminiStructured<GeminiResult>({
     geminiApiKey: params.geminiApiKey,
     systemPrompt,
     contents,
     schema: GEMINI_RESPONSE_SCHEMA,
+    models,
     temperature: 0.2,
-    timeoutMs: 22000,
+    maxOutputTokens: route === "auto-smart" || route === "pro" ? 1600 : 1024,
+    timeoutMs: route === "auto-smart" || route === "pro" ? 16000 : 9000,
   });
 
   if (!Array.isArray(data.actions)) data.actions = [];
-  return { result: data, modelUsed };
+  if (!Array.isArray(data.follow_ups)) data.follow_ups = [];
+  return { result: data, modelUsed, autoRoute: route };
 }
 
 async function generateDailyBriefing(
@@ -1340,8 +1440,10 @@ async function generateDailyBriefing(
     systemPrompt: "Eres el Gemelo Digital de Miguel. Máxima concisión, datos reales exactos, cero relleno.",
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     schema,
+    models: GEMINI_FAST_MODELS,
     temperature: 0.2,
-    timeoutMs: 18000,
+    maxOutputTokens: 450,
+    timeoutMs: 12000,
   });
 
   const markdown = [
@@ -1369,8 +1471,85 @@ async function generateDailyBriefing(
 }
 
 // ============================================================================
-// CHOLLÓMETRO RSS SCANNER + PRE-BOOST + BÚSQUEDA POR CATEGORÍA/PRODUCTO
+// RADAR MULTI-WEB DE CHOLLOS (13+ WEBS ESPAÑOLAS + SINÓNIMOS + ANÁLISIS IA)
 // ============================================================================
+interface DealFeedSpec {
+  url: string;
+  source: string;
+  category: string;
+  kind: "chollometro" | "editorial";
+}
+
+const MULTI_WEB_DEAL_FEEDS: DealFeedSpec[] = [
+  { url: "https://www.chollometro.com/rss/subiendo", source: "Chollómetro", category: "todas", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/nuevos", source: "Chollómetro", category: "todas", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/categorias/electronica", source: "Chollómetro", category: "electronica", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/categorias/telefonia", source: "Chollómetro", category: "telefonia", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/categorias/videojuegos", source: "Chollómetro", category: "videojuegos", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/categorias/moda-y-accesorios", source: "Chollómetro", category: "moda", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/categorias/viajes-y-ocio", source: "Chollómetro", category: "viajes", kind: "chollometro" },
+  { url: "https://www.chollometro.com/rss/categorias/hogar-y-jardin", source: "Chollómetro", category: "hogar", kind: "chollometro" },
+  { url: "https://www.blogdechollos.com/feed/", source: "Blogdechollos", category: "todas", kind: "editorial" },
+  { url: "https://www.ofertaman.com/feeds/posts/default?alt=rss", source: "Ofertaman", category: "electronica", kind: "editorial" },
+  { url: "https://www.cholloblog.com/feed/", source: "Cholloblog", category: "todas", kind: "editorial" },
+  { url: "https://www.ofertitas.es/feed/", source: "Ofertitas", category: "todas", kind: "editorial" },
+  { url: "https://www.compradiccion.com/feedburner.xml", source: "Compradicción", category: "todas", kind: "editorial" },
+  { url: "https://www.nolodejesescapar.com/feed/", source: "NoLoDejesEscapar", category: "todas", kind: "editorial" },
+  { url: "https://www.chollosdiarios.com/feed/", source: "ChollosDiarios", category: "todas", kind: "editorial" },
+  { url: "https://www.cazachollos.com/feed/", source: "CazaChollos", category: "todas", kind: "editorial" },
+  { url: "https://www.xataka.com/categoria/seleccion/rss2.xml", source: "Xataka Selección", category: "electronica", kind: "editorial" },
+  { url: "https://www.xatakahome.com/categoria/seleccion/rss2.xml", source: "Xataka Home", category: "hogar", kind: "editorial" },
+  { url: "https://www.applesfera.com/categoria/seleccion/rss2.xml", source: "Applesfera", category: "telefonia", kind: "editorial" },
+  { url: "https://www.vidaextra.com/categoria/seleccion/rss2.xml", source: "VidaExtra", category: "videojuegos", kind: "editorial" },
+  { url: "https://www.3djuegos.com/categoria/seleccion/rss2.xml", source: "3DJuegos", category: "videojuegos", kind: "editorial" },
+  { url: "https://www.directoalpaladar.com/categoria/seleccion/rss2.xml", source: "Directo al Paladar", category: "hogar", kind: "editorial" },
+];
+
+const KNOWN_DEAL_STORES = [
+  "Amazon", "MediaMarkt", "PcComponentes", "El Corte Inglés", "Miravia", "AliExpress",
+  "Decathlon", "Carrefour", "Fnac", "Nike", "Adidas", "Asics", "Lidl", "Leroy Merlin",
+  "Ikea", "Coolmod", "Samsung", "Apple", "Xiaomi", "Zalando", "Sprinter", "Deporvillage",
+];
+
+const DEAL_SYNONYMS: Record<string, string[]> = {
+  television: ["tv", "televisor", "smart", "oled", "qled", "miniled", "samsung", "lg", "hisense", "tcl", "philips", "sony", "pulgadas"],
+  tv: ["television", "televisor", "oled", "qled", "miniled", "smart"],
+  tele: ["television", "tv", "televisor", "oled", "qled"],
+  zapatillas: ["running", "nike", "asics", "adidas", "hoka", "brooks", "saucony", "pegasus", "novablast", "nimbus"],
+  running: ["zapatillas", "garmin", "coros", "polar", "correr"],
+  movil: ["smartphone", "iphone", "samsung", "galaxy", "xiaomi", "pixel", "realme", "poco"],
+  telefono: ["movil", "smartphone", "iphone", "samsung", "xiaomi"],
+  portatil: ["laptop", "macbook", "notebook", "lenovo", "hp", "asus", "acer", "msi"],
+  auriculares: ["cascos", "airpods", "earbuds", "sony", "bose", "jbl"],
+  reloj: ["garmin", "smartwatch", "apple", "amazfit", "polar", "coros", "forerunner"],
+  garmin: ["forerunner", "fenix", "epix", "instinct", "reloj"],
+  consola: ["ps5", "playstation", "switch", "nintendo", "xbox", "steam"],
+  freidora: ["airfryer", "cosori", "cecotec", "ninja"],
+  robot: ["aspirador", "roborock", "dreame", "roomba", "ecovacs"],
+};
+
+function stripAccentsLower(str: string): string {
+  return (str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function tokenizeClean(str: string): string[] {
+  return stripAccentsLower(str).match(/[a-z0-9]+/g)?.filter((t) => t.length >= 2) ?? [];
+}
+
+function expandQueryTokens(query: string): Set<string> {
+  const base = tokenizeClean(query);
+  const out = new Set<string>(base);
+  for (const tok of base) {
+    const syns = DEAL_SYNONYMS[tok];
+    if (syns) {
+      for (const s of syns) {
+        for (const sub of tokenizeClean(s)) out.add(sub);
+      }
+    }
+  }
+  return out;
+}
+
 function decodeXmlEntities(str: string): string {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -1403,6 +1582,28 @@ function parsePriceToNumber(raw: string | null): number | null {
   }
   const num = Number(token);
   return Number.isFinite(num) && num > 0 && num < 500000 ? Math.round(num * 100) / 100 : null;
+}
+
+function extractPriceFromText(text: string): { price: number | null; priceText: string | null } {
+  const clean = decodeXmlEntities(text.replace(/<[^>]+>/g, " "));
+  const re = /(?:por|desde|solo|a|precio|ahora)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(clean)) !== null) {
+    const val = parsePriceToNumber(match[1]);
+    if (val !== null && val >= 1) {
+      const txt = Number.isInteger(val) ? `${val} €` : `${val.toFixed(2)} €`;
+      return { price: val, priceText: txt };
+    }
+  }
+  return { price: null, priceText: null };
+}
+
+function detectStoreFromText(text: string): string | null {
+  const low = stripAccentsLower(text);
+  for (const st of KNOWN_DEAL_STORES) {
+    if (low.includes(stripAccentsLower(st))) return st;
+  }
+  return null;
 }
 
 function parseChollometroRss(xml: string): ChollometroDeal[] {
@@ -1438,7 +1639,14 @@ function parseChollometroRss(xml: string): ChollometroDeal[] {
     const pubDate = extractTag(rawItem, "pubDate") || null;
     const thumbMatch = rawItem.match(/<media:thumbnail[^>]*\burl="([^"]+)"/i);
     const imageUrl = thumbMatch ? decodeXmlEntities(thumbMatch[1]) : null;
-    const priceNum = parsePriceToNumber(priceText);
+    let priceNum = parsePriceToNumber(priceText);
+    if (priceNum === null) {
+      const ext = extractPriceFromText(cleanTitle);
+      if (ext.price !== null) {
+        priceNum = ext.price;
+        if (!priceText) priceText = ext.priceText;
+      }
+    }
 
     let publishedIso: string | null = null;
     if (pubDate) {
@@ -1452,7 +1660,9 @@ function parseChollometroRss(xml: string): ChollometroDeal[] {
       link,
       price: priceNum,
       price_text: priceText,
-      store,
+      store: store ? `${store} · Chollómetro` : "Chollómetro",
+      source_site: "Chollómetro",
+      is_editorial: false,
       category,
       temperature: temp,
       image_url: imageUrl,
@@ -1462,39 +1672,107 @@ function parseChollometroRss(xml: string): ChollometroDeal[] {
   return items;
 }
 
-async function fetchChollometroFeeds(categories: string[], includeAll = false): Promise<ChollometroDeal[]> {
-  const urls = new Set<string>([
-    "https://www.chollometro.com/rss/populares",
-    "https://www.chollometro.com/rss/nuevos",
-  ]);
-  if (includeAll) {
-    for (const slug of new Set(Object.values(CHOLLOMETRO_CATEGORY_SLUGS))) {
-      urls.add(`https://www.chollometro.com/rss/categorias/${slug}`);
-    }
-  } else {
-    for (const cat of categories) {
-      const slug = CHOLLOMETRO_CATEGORY_SLUGS[cat.toLowerCase().trim()];
-      if (slug) urls.add(`https://www.chollometro.com/rss/categorias/${slug}`);
-    }
-  }
+function parseGenericDealFeed(xml: string, sourceName: string, defaultCategory: string): ChollometroDeal[] {
+  const items: ChollometroDeal[] = [];
+  const rssBlocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
+  const atomBlocks = rssBlocks.length === 0 ? (xml.match(/<entry\b[\s\S]*?<\/entry>/gi) ?? []) : [];
+  const blocks = rssBlocks.length > 0 ? rssBlocks : atomBlocks;
+  const isAtom = rssBlocks.length === 0;
 
-  const results = await Promise.all(
-    Array.from(urls).map(async (url) => {
+  for (const raw of blocks) {
+    const title = extractTag(raw, "title");
+    let link = "";
+    if (isAtom) {
+      const altMatch = raw.match(/<link[^>]+rel=["']alternate["'][^>]+href=["']([^"']+)["']/i) ||
+        raw.match(/<link[^>]+href=["']([^"']+)["']/i);
+      link = altMatch ? decodeXmlEntities(altMatch[1]) : extractTag(raw, "link");
+    } else {
+      link = extractTag(raw, "link");
+    }
+    const guidRaw = extractTag(raw, isAtom ? "id" : "guid") || link;
+    if (!title || !link) continue;
+
+    const descRaw = extractTag(raw, "content:encoded") || extractTag(raw, "content") || extractTag(raw, "description") || extractTag(raw, "summary");
+    const pubDate = extractTag(raw, isAtom ? "published" : "pubDate") || extractTag(raw, "updated") || null;
+    const cat = extractTag(raw, "category") || (defaultCategory !== "todas" ? defaultCategory : null);
+
+    let imageUrl: string | null = null;
+    const mediaM = raw.match(/<(?:media:thumbnail|media:content|enclosure)[^>]+url=["']([^"']+)["']/i);
+    if (mediaM) {
+      imageUrl = decodeXmlEntities(mediaM[1]);
+    } else if (descRaw) {
+      const imgM = descRaw.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (imgM) imageUrl = decodeXmlEntities(imgM[1]);
+    }
+
+    const { price, priceText } = extractPriceFromText(`${title} ${descRaw.slice(0, 400)}`);
+    const detectedStore = detectStoreFromText(`${title} ${descRaw.slice(0, 300)}`);
+    const storeLabel = detectedStore ? `${detectedStore} · ${sourceName}` : sourceName;
+
+    let publishedIso: string | null = null;
+    if (pubDate) {
+      const ts = Date.parse(pubDate);
+      if (!Number.isNaN(ts)) publishedIso = new Date(ts).toISOString();
+    }
+
+    const low = stripAccentsLower(title);
+    const score = /(minimo|chollazo|descuentazo|mitad de precio|50%|60%|70%)/.test(low) ? 120 : 95;
+
+    items.push({
+      guid: `${sourceName.toLowerCase()}:${guidRaw.trim()}`,
+      title,
+      link,
+      price,
+      price_text: priceText,
+      store: storeLabel,
+      source_site: sourceName,
+      is_editorial: true,
+      category: cat,
+      temperature: score,
+      image_url: imageUrl,
+      published_at: publishedIso,
+    });
+  }
+  return items;
+}
+
+async function fetchMultiWebDeals(
+  categories: string[],
+  includeAll = false,
+  maxFeeds = 10,
+): Promise<{
+  deals: ChollometroDeal[];
+  sourcesScanned: string[];
+}> {
+  const catSet = new Set(categories.map((c) => c.toLowerCase().trim()).filter(Boolean));
+  const prioritized = MULTI_WEB_DEAL_FEEDS.filter((f) => {
+    if (includeAll || catSet.size === 0) return true;
+    if (f.category === "todas") return true;
+    return catSet.has(f.category);
+  }).slice(0, maxFeeds);
+
+  const sourcesOk = new Set<string>();
+  const results = await Promise.allSettled(
+    prioritized.map(async (feed) => {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const timer = setTimeout(() => ctrl.abort(), 3200);
       try {
-        const res = await fetch(url, {
+        const res = await fetch(feed.url, {
           signal: ctrl.signal,
           headers: {
-            "User-Agent": "Mozilla/5.0 (compatible; GemeloDigital/2.3)",
-            Accept: "application/rss+xml, application/xml, text/xml",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
           },
         });
-        if (!res.ok) return [];
+        if (!res.ok) return [] as ChollometroDeal[];
         const xml = await res.text();
-        return parseChollometroRss(xml);
+        const parsed = feed.kind === "chollometro"
+          ? parseChollometroRss(xml)
+          : parseGenericDealFeed(xml, feed.source, feed.category);
+        if (parsed.length > 0) sourcesOk.add(feed.source);
+        return parsed;
       } catch {
-        return [];
+        return [] as ChollometroDeal[];
       } finally {
         clearTimeout(timer);
       }
@@ -1502,15 +1780,20 @@ async function fetchChollometroFeeds(categories: string[], includeAll = false): 
   );
 
   const dedup = new Map<string, ChollometroDeal>();
-  for (const list of results) {
-    for (const deal of list) {
+  for (const r of results) {
+    if (r.status !== "fulfilled") continue;
+    for (const deal of r.value) {
       const existing = dedup.get(deal.guid);
       if (!existing || deal.temperature > existing.temperature) {
         dedup.set(deal.guid, deal);
       }
     }
   }
-  return Array.from(dedup.values()).sort((a, b) => b.temperature - a.temperature);
+  const sorted = Array.from(dedup.values()).sort((a, b) => {
+    if (b.temperature !== a.temperature) return b.temperature - a.temperature;
+    return String(b.published_at || "").localeCompare(String(a.published_at || ""));
+  });
+  return { deals: sorted, sourcesScanned: Array.from(sourcesOk).sort() };
 }
 
 function parseWatchMetadata(row: Record<string, unknown>): {
@@ -1539,41 +1822,111 @@ function parseWatchMetadata(row: Record<string, unknown>): {
   };
 }
 
-function selectRelevantDealPool(
+interface ScoredDeal {
+  deal: ChollometroDeal;
+  watchId: string;
+  score: number;
+}
+
+function scoreDealsDeterministically(
   rawDeals: ChollometroDeal[],
-  watches: Array<{ query: string }>,
-  limit = 95,
-): Array<{ idx: number; deal: ChollometroDeal }> {
-  const tokens = new Set<string>();
+  watches: Array<{ id: string; query: string; category: string; max_price: number | null; min_temp: number }>,
+  browseHot: boolean,
+): ScoredDeal[] {
+  const results: ScoredDeal[] = [];
+  const seen = new Set<string>();
+
+  if (browseHot) {
+    const targetCat = stripAccentsLower(watches[0]?.category || "todas");
+    for (const deal of rawDeals) {
+      if (targetCat && targetCat !== "todas") {
+        const hayCat = stripAccentsLower(`${deal.category || ""} ${deal.title} ${deal.source_site}`);
+        const catTokens = expandQueryTokens(targetCat);
+        const catMatch = Array.from(catTokens).some((t) => hayCat.includes(t));
+        if (!catMatch) continue;
+      }
+      if (seen.has(deal.guid)) continue;
+      seen.add(deal.guid);
+      const ageHours = deal.published_at
+        ? Math.max(0, (Date.now() - Date.parse(deal.published_at)) / 3600000)
+        : 24;
+      const freshnessBoost = Math.max(0, 24 - Math.min(24, ageHours));
+      const score = (deal.temperature || 50) + freshnessBoost;
+      results.push({ deal, watchId: watches[0]?.id || "browse", score });
+    }
+    results.sort((a, b) => b.score - a.score);
+    return results.slice(0, 20);
+  }
+
   for (const w of watches) {
-    for (const t of w.query.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/)) {
-      if (t.length >= 3) tokens.add(t);
+    const cleanQuery = stripAccentsLower(w.query);
+    const baseTokens = tokenizeClean(w.query);
+    const expandedTokens = expandQueryTokens(w.query);
+
+    for (const deal of rawDeals) {
+      if (w.max_price && deal.price && deal.price > w.max_price) continue;
+      const hayNorm = stripAccentsLower(`${deal.title} ${deal.category || ""} ${deal.store || ""}`);
+      const hayTokens = new Set(tokenizeClean(hayNorm));
+
+      let score = 0;
+      if (cleanQuery.length >= 3 && hayNorm.includes(cleanQuery)) {
+        score += 120;
+      }
+      let baseHits = 0;
+      for (const tok of baseTokens) {
+        if (hayTokens.has(tok) || (tok.length >= 4 && hayNorm.includes(tok))) {
+          baseHits += 1;
+          score += 28;
+        }
+      }
+      let synHits = 0;
+      for (const tok of expandedTokens) {
+        if (!baseTokens.includes(tok) && hayTokens.has(tok)) {
+          synHits += 1;
+          score += 10;
+        }
+      }
+
+      const minRequiredBase = baseTokens.length <= 1 ? 1 : Math.min(2, baseTokens.length);
+      const matched = score >= 120 || baseHits >= minRequiredBase || (baseHits >= 1 && synHits >= 1);
+      if (!matched) continue;
+
+      if (w.category && w.category !== "todas" && deal.category) {
+        if (stripAccentsLower(deal.category).includes(stripAccentsLower(w.category))) {
+          score += 10;
+        }
+      }
+      score += Math.min(35, Math.max(0, Number(deal.temperature || 0)) / 15);
+      if (seen.has(deal.guid)) continue;
+      seen.add(deal.guid);
+      results.push({ deal, watchId: w.id, score });
     }
   }
 
-  const chosenIndices = new Set<number>();
-  if (tokens.size > 0) {
-    rawDeals.forEach((d, idx) => {
-      const hay = `${d.title} ${d.category || ""} ${d.store || ""}`
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
-      for (const tok of tokens) {
-        if (hay.includes(tok)) {
-          chosenIndices.add(idx);
-          break;
-        }
-      }
-    });
-  }
+  results.sort((a, b) => b.score - a.score);
+  return results.slice(0, 20);
+}
 
-  for (let i = 0; i < rawDeals.length && chosenIndices.size < limit; i += 1) {
-    chosenIndices.add(i);
-  }
-
-  return Array.from(chosenIndices)
-    .slice(0, limit)
-    .map((idx) => ({ idx, deal: rawDeals[idx] }));
+function dbRowToChollometroDeal(row: Record<string, unknown>): ChollometroDeal {
+  const storeStr = String(row.store || "");
+  const sourceSite = storeStr.includes("·")
+    ? storeStr.split("·").pop()!.trim()
+    : (storeStr || "Web");
+  const isChollo = /choll[oó]metro/i.test(storeStr);
+  return {
+    guid: String(row.external_guid || row.url || row.id || ""),
+    title: String(row.title || ""),
+    link: String(row.url || ""),
+    price: row.price !== null && row.price !== undefined ? Number(row.price) : null,
+    price_text: row.price_text ? String(row.price_text) : null,
+    store: storeStr || null,
+    source_site: sourceSite,
+    is_editorial: !isChollo,
+    category: row.category ? String(row.category) : null,
+    temperature: Number(row.temperature || 0),
+    image_url: row.image_url ? String(row.image_url) : null,
+    published_at: row.published_at ? String(row.published_at) : (row.found_at ? String(row.found_at) : null),
+  };
 }
 
 async function scanDealsWithChollometro(params: {
@@ -1584,6 +1937,7 @@ async function scanDealsWithChollometro(params: {
   max_price?: number | null;
   min_temp?: number;
   browse_hot?: boolean;
+  force_live?: boolean;
 }): Promise<Record<string, unknown>> {
   let watches: Array<{ id: string; query: string; category: string; max_price: number | null; min_temp: number }> = [];
 
@@ -1594,7 +1948,7 @@ async function scanDealsWithChollometro(params: {
       query: cat === "todas" ? "Top chollos más calientes hoy en España" : `Mejores chollos de ${cat}`,
       category: cat,
       max_price: null,
-      min_temp: 80,
+      min_temp: 60,
     }];
   } else if (params.query && params.query.trim()) {
     watches = [{
@@ -1618,119 +1972,188 @@ async function scanDealsWithChollometro(params: {
     return {
       ok: true,
       scanned_total: 0,
+      sources_scanned: [],
       deals: [],
-      tips: ["Añade un producto o categoría para rastrear, o toca cualquier categoría de arriba para ver los chollos calientes de hoy."],
+      tips: ["Añade un producto o categoría para rastrear, o toca cualquier categoría de arriba para ver los chollos de hoy."],
     };
   }
 
-  const categoriesToFetch = watches.map((w) => w.category).filter((c) => c && c !== "todas");
-  const fetchAllFeeds = !params.browse_hot || categoriesToFetch.length === 0;
-  const rawDeals = await fetchChollometroFeeds(categoriesToFetch, fetchAllFeeds);
-  const pooled = selectRelevantDealPool(rawDeals, params.browse_hot ? [] : watches, 110);
+  // CAPA 1: Búsqueda instantánea determinista sobre índice en Supabase (deal_findings)
+  let dbDeals: ChollometroDeal[] = [];
+  let newestFoundAtMs = 0;
+  try {
+    const { data: cachedRows } = await params.supabase
+      .from("deal_findings")
+      .select("*")
+      .order("found_at", { ascending: false })
+      .limit(250);
+    if (Array.isArray(cachedRows) && cachedRows.length > 0) {
+      dbDeals = cachedRows.map((r) => dbRowToChollometroDeal(r as Record<string, unknown>));
+      const ts = Date.parse(String(cachedRows[0].found_at || ""));
+      if (!Number.isNaN(ts)) newestFoundAtMs = ts;
+    }
+  } catch {
+    dbDeals = [];
+  }
 
-  const compactPool = pooled.map(({ idx, deal }) => ({
-    idx,
-    title: deal.title,
-    price: deal.price_text || (deal.price ? `${deal.price}€` : null),
-    price_num: deal.price,
-    store: deal.store,
-    category: deal.category,
-    temp: deal.temperature,
-  }));
+  let scored = scoreDealsDeterministically(dbDeals, watches, Boolean(params.browse_hot));
+  const cacheAgeMin = newestFoundAtMs ? (Date.now() - newestFoundAtMs) / 60000 : 9999;
+  const needLiveFetch =
+    Boolean(params.force_live) ||
+    dbDeals.length === 0 ||
+    (Boolean(params.browse_hot) && (cacheAgeMin > 30 || scored.length < 6)) ||
+    (!params.browse_hot && scored.length < 4);
 
-  const schema = {
-    type: "OBJECT",
-    properties: {
-      market_summary: {
-        type: "STRING",
-        description: "Análisis inteligente y conciso en español (1-2 frases): rango habitual en España, umbral de buen chollo y si conviene comprar ahora o esperar.",
-      },
-      suggested_max_price: {
-        type: "NUMBER",
-        description: "Precio objetivo recomendado en € para crear una alerta de chollo real (opcional).",
-      },
-      matches: {
-        type: "ARRAY",
-        items: {
-          type: "OBJECT",
-          properties: {
-            idx: { type: "NUMBER" },
-            watch_id: { type: "STRING" },
-            deal_rating: { type: "STRING", enum: ["chollazo", "buen_precio", "correcto"] },
-            typical_price_est: { type: "STRING", description: "Precio habitual aproximado en España, ej. '~120 €'." },
-            is_hot: { type: "BOOLEAN" },
-            ai_verdict: {
-              type: "STRING",
-              description: "Veredicto estilo Chollómetro en 1 frase corta (por qué merece la pena o si tiene truco/envío/cupón).",
+  let rawDeals = dbDeals;
+  let sourcesScanned = Array.from(new Set(dbDeals.map((d) => d.source_site).filter(Boolean))).sort();
+  let cacheOnly = !needLiveFetch;
+
+  if (needLiveFetch) {
+    const categoriesToFetch = watches.map((w) => w.category).filter((c) => c && c !== "todas");
+    const live = await fetchMultiWebDeals(categoriesToFetch, categoriesToFetch.length === 0, 10);
+    const mergedMap = new Map<string, ChollometroDeal>();
+    for (const d of live.deals) mergedMap.set(d.guid, d);
+    for (const d of dbDeals) {
+      if (!mergedMap.has(d.guid)) mergedMap.set(d.guid, d);
+    }
+    rawDeals = Array.from(mergedMap.values());
+    if (live.sourcesScanned.length > 0) {
+      sourcesScanned = live.sourcesScanned;
+      cacheOnly = false;
+    }
+
+    // Cachear en deal_findings los más recientes en background/best-effort
+    if (live.deals.length > 0) {
+      const nowIso = new Date().toISOString();
+      const toCache = live.deals.slice(0, 35).map((d) => ({
+        radar_id: null,
+        external_guid: d.guid,
+        title: d.title,
+        price: d.price,
+        price_text: d.price_text,
+        store: d.store,
+        category: d.category,
+        temperature: d.temperature,
+        url: d.link,
+        image_url: d.image_url,
+        ai_verdict: `Detectado en ${d.source_site}${d.price_text ? ` · ${d.price_text}` : ""}`,
+        is_hot: Boolean(d.temperature >= 140 || (d.is_editorial && d.temperature >= 120)),
+        published_at: d.published_at,
+        found_at: nowIso,
+      }));
+      try {
+        await params.supabase.from("deal_findings").upsert(toCache, { onConflict: "external_guid", ignoreDuplicates: true });
+      } catch {
+        // Ignore if table doesn't exist yet
+      }
+    }
+
+    scored = scoreDealsDeterministically(rawDeals, watches, Boolean(params.browse_hot));
+  }
+
+  const topDeals = scored.slice(0, params.browse_hot ? 12 : 8);
+
+  // CAPA 2: Enriquecimiento IA opcional (máx 8-12 items, límite amplio de tokens y fallback silencioso)
+  let marketSummary = "";
+  let suggestedMaxPrice: number | null = null;
+  let tips: string[] = [];
+  let modelUsed = "";
+  let aiDegraded = false;
+  const aiByIdx = new Map<number, { deal_rating?: string; typical_price_est?: string; ai_verdict?: string }>();
+
+  if (topDeals.length > 0 || Boolean(params.query)) {
+    const compactForAi = topDeals.map((item, idx) => ({
+      idx,
+      title: item.deal.title.slice(0, 110),
+      price: item.deal.price_text || (item.deal.price ? `${item.deal.price} €` : null),
+      store: item.deal.store,
+      temp: item.deal.temperature,
+    }));
+
+    const aiSchema = {
+      type: "OBJECT",
+      properties: {
+        market_summary: {
+          type: "STRING",
+          description: "Resumen corto en español (1-2 frases): rango de precio normal en España y si merece la pena.",
+        },
+        suggested_max_price: {
+          type: "NUMBER",
+          description: "Precio objetivo recomendado en € para crear alerta.",
+        },
+        verdicts: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              idx: { type: "NUMBER" },
+              deal_rating: { type: "STRING", enum: ["chollazo", "buen_precio", "correcto"] },
+              typical_price_est: { type: "STRING" },
+              ai_verdict: { type: "STRING" },
             },
+            required: ["idx", "deal_rating", "ai_verdict"],
           },
-          required: ["idx", "watch_id", "deal_rating", "is_hot", "ai_verdict"],
+        },
+        tips: {
+          type: "ARRAY",
+          items: { type: "STRING" },
         },
       },
-      tips: {
-        type: "ARRAY",
-        items: { type: "STRING" },
-        description: "1-2 consejos breves y prácticos sobre alternativas o alertas.",
-      },
-    },
-    required: ["market_summary", "matches", "tips"],
-  };
+      required: ["market_summary", "verdicts"],
+    };
 
-  const prompt = params.browse_hot
-    ? [
-        "Eres un experto editor de Chollómetro España.",
-        `Selecciona los 10 mejores chollos reales de la lista (${watches[0].query}) priorizando mayor temperatura, descuento real y tiendas fiables.`,
-        "Incluye un market_summary breve sobre qué destaca hoy, deal_rating ('chollazo'|'buen_precio'|'correcto'), typical_price_est aproximado y ai_verdict de 1 frase.",
-        JSON.stringify(compactPool),
-      ].join("\n")
-    : [
-        "Eres un experto analista de Chollómetro España.",
-        "Empareja los productos/categorías buscados por Miguel con las ofertas reales del feed RSS (incluyendo sinónimos y modelos equivalentes de esa categoría).",
-        "Reglas:",
-        "- Solo devuelve coincidencias REALES de la lista (sin inventar URLs ni productos que no estén en el feed).",
-        "- Respeta max_price si se indica.",
-        "- Aunque haya 0 coincidencias exactas hoy en el feed, redacta siempre un market_summary útil con el rango normal en España, qué precio sería chollazo y sugiere suggested_max_price en € para vigilarlo.",
-        "- Asigna deal_rating ('chollazo' si es preciazo/histórico, 'buen_precio' si rebaja clara, 'correcto' si descuento moderado) y typical_price_est.",
-        "- Máximo 12 matches ordenados por relevancia y temperatura.",
-        "",
-        "Búsquedas/Vigilancias:",
-        JSON.stringify(watches),
-        "",
-        "Feed Chollómetro actual:",
-        JSON.stringify(compactPool),
-      ].join("\n");
+    const prompt = topDeals.length > 0
+      ? [
+          params.browse_hot
+            ? `Resume brevemente los mejores chollos de (${watches[0].query}) y evalúa cada idx en 1 frase corta.`
+            : `Evalúa estas ofertas encontradas para "${watches.map((w) => w.query).join(", ")}" y da rango normal en España.`,
+          JSON.stringify(compactForAi),
+        ].join("\n")
+      : `El usuario busca "${watches[0].query}" en España y hoy no hubo coincidencias exactas en RSS. Indica en 1-2 frases el rango habitual de precio y un suggested_max_price razonable en €.`;
 
-  const { data: aiResult, modelUsed } = await callGeminiStructured<{
-    market_summary?: string;
-    suggested_max_price?: number;
-    matches: Array<{
-      idx: number;
-      watch_id: string;
-      deal_rating?: "chollazo" | "buen_precio" | "correcto";
-      typical_price_est?: string;
-      is_hot: boolean;
-      ai_verdict: string;
-    }>;
-    tips: string[];
-  }>({
-    geminiApiKey: params.geminiApiKey,
-    systemPrompt: "Analiza ofertas reales de Chollómetro España con criterio estricto, precios de referencia realistas y veredictos concisos.",
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    schema,
-    temperature: 0.15,
-    timeoutMs: 14000,
-  });
+    try {
+      const { data: aiResult, modelUsed: used } = await callGeminiStructured<{
+        market_summary?: string;
+        suggested_max_price?: number;
+        verdicts?: Array<{ idx: number; deal_rating?: string; typical_price_est?: string; ai_verdict?: string }>;
+        tips?: string[];
+      }>({
+        geminiApiKey: params.geminiApiKey,
+        systemPrompt: "Analista de precios en España. Responde conciso en JSON válido sin alargar textos.",
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        schema: aiSchema,
+        models: GEMINI_FAST_MODELS,
+        temperature: 0.15,
+        maxOutputTokens: 2500,
+        timeoutMs: 7000,
+      });
+      marketSummary = aiResult.market_summary || "";
+      suggestedMaxPrice = aiResult.suggested_max_price ?? null;
+      tips = Array.isArray(aiResult.tips) ? aiResult.tips.slice(0, 2) : [];
+      modelUsed = used;
+      for (const v of aiResult.verdicts ?? []) {
+        aiByIdx.set(Number(v.idx), v);
+      }
+    } catch {
+      aiDegraded = true;
+    }
+  }
 
-  const matchedDeals: Array<Record<string, unknown>> = [];
   const nowIso = new Date().toISOString();
+  const matchedDeals: Array<Record<string, unknown>> = [];
 
-  for (const m of aiResult.matches ?? []) {
-    const deal = rawDeals[m.idx];
-    if (!deal) continue;
-    const watch = watches.find((w) => w.id === m.watch_id) || watches[0];
-    if (watch.max_price && deal.price && deal.price > watch.max_price) continue;
-
+  for (let i = 0; i < topDeals.length; i += 1) {
+    const { deal, watchId } = topDeals[i];
+    const watch = watches.find((w) => w.id === watchId) || watches[0];
+    const aiInfo = aiByIdx.get(i);
+    const isHot = Boolean(
+      aiInfo?.deal_rating === "chollazo" ||
+      deal.temperature >= 140 ||
+      (deal.is_editorial && deal.temperature >= 120),
+    );
     const isPersistedWatch = watch.id !== "instant" && watch.id !== "browse";
+    const fallbackVerdict = `Detectado en ${deal.source_site}${deal.price_text ? ` · ${deal.price_text}` : ""}`;
+
     const dbRecord = {
       radar_id: isPersistedWatch ? watch.id : null,
       external_guid: deal.guid,
@@ -1742,23 +2165,24 @@ async function scanDealsWithChollometro(params: {
       temperature: deal.temperature,
       url: deal.link,
       image_url: deal.image_url,
-      ai_verdict: m.ai_verdict,
-      is_hot: Boolean(m.is_hot || deal.temperature >= 150),
+      ai_verdict: aiInfo?.ai_verdict || fallbackVerdict,
+      is_hot: isHot,
       published_at: deal.published_at,
       found_at: nowIso,
     };
 
     matchedDeals.push({
       ...dbRecord,
-      deal_rating: m.deal_rating || (dbRecord.is_hot ? "chollazo" : "buen_precio"),
-      typical_price_est: m.typical_price_est || null,
+      source_site: deal.source_site,
+      deal_rating: aiInfo?.deal_rating || (isHot ? "chollazo" : "buen_precio"),
+      typical_price_est: aiInfo?.typical_price_est || null,
     });
 
     if (isPersistedWatch) {
       try {
         await params.supabase.from("deal_findings").upsert(dbRecord, { onConflict: "external_guid" });
       } catch {
-        // Ignorar si migration_v2.sql no está aplicada
+        // Ignore
       }
       await params.supabase
         .from("price_radar")
@@ -1779,10 +2203,13 @@ async function scanDealsWithChollometro(params: {
   return {
     ok: true,
     scanned_total: rawDeals.length,
-    market_summary: aiResult.market_summary || "",
-    suggested_max_price: aiResult.suggested_max_price || null,
+    sources_scanned: sourcesScanned,
+    market_summary: marketSummary,
+    suggested_max_price: suggestedMaxPrice,
     deals: matchedDeals,
-    tips: aiResult.tips ?? [],
+    tips,
+    ai_degraded: aiDegraded,
+    cache_only: cacheOnly,
     model_used: modelUsed,
   };
 }
@@ -2312,6 +2739,382 @@ async function scanAndExtractGmail(
 }
 
 // ============================================================================
+// RADAR CRYPTO X (TWITTER): LECTURA CON FALLBACK + RESUMEN DIARIO IA
+// ============================================================================
+interface CryptoXPostItem {
+  profile_id: string | null;
+  tweet_id: string;
+  handle: string;
+  content: string;
+  posted_at: string;
+  url: string;
+  likes: number;
+  retweets: number;
+}
+
+async function fetchTweetsFromApify(
+  profiles: Array<{ id: string; handle: string }>,
+  apifyToken: string,
+): Promise<CryptoXPostItem[]> {
+  const handles = profiles.map((p) => p.handle.replace(/^@/, "").toLowerCase()).filter(Boolean);
+  if (!apifyToken || handles.length === 0) return [];
+  const profileMap = new Map(profiles.map((p) => [p.handle.replace(/^@/, "").toLowerCase(), p.id]));
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 24000);
+  try {
+    const endpoint = `https://api.apify.com/v2/acts/apidojo~tweet-scraper/run-sync-get-dataset-items?token=${encodeURIComponent(apifyToken)}&timeout=22`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        twitterHandles: handles,
+        maxItems: handles.length * 15,
+        sort: "Latest",
+      }),
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<Record<string, unknown>>;
+    if (!Array.isArray(rows)) return [];
+    const out: CryptoXPostItem[] = [];
+    for (const r of rows) {
+      const authorObj = (r.author && typeof r.author === "object") ? (r.author as Record<string, unknown>) : null;
+      const handle = String(authorObj?.userName || r.username || r.handle || "").replace(/^@/, "").toLowerCase();
+      const tweetId = String(r.id || r.tweetId || "");
+      const content = String(r.text || r.fullText || "").trim();
+      if (!handle || !tweetId || !content) continue;
+      const rawDate = String(r.createdAt || r.created_at || "");
+      const postedIso = rawDate && !Number.isNaN(Date.parse(rawDate))
+        ? new Date(rawDate).toISOString()
+        : new Date().toISOString();
+      out.push({
+        profile_id: profileMap.get(handle) ?? null,
+        tweet_id: tweetId,
+        handle,
+        content,
+        posted_at: postedIso,
+        url: String(r.url || `https://x.com/${handle}/status/${tweetId}`),
+        likes: Number(r.likeCount || r.favorite_count || 0) || 0,
+        retweets: Number(r.retweetCount || r.retweet_count || 0) || 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTweetsFromSyndication(
+  profile: { id: string; handle: string },
+): Promise<CryptoXPostItem[]> {
+  const handle = profile.handle.replace(/^@/, "").trim();
+  const url = `https://syndication.twitter.com/srv/timeline-profile/screen-name/${encodeURIComponent(handle)}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/i);
+    if (!m) return [];
+    const parsed = JSON.parse(m[1]) as {
+      props?: { pageProps?: { timeline?: { entries?: Array<Record<string, unknown>> } } };
+    };
+    const entries = parsed?.props?.pageProps?.timeline?.entries ?? [];
+    const out: CryptoXPostItem[] = [];
+    for (const entry of entries) {
+      const contentObj = entry?.content as Record<string, unknown> | undefined;
+      const tweet = contentObj?.tweet as Record<string, unknown> | undefined;
+      if (!tweet) continue;
+      const tweetId = String(tweet.id_str || tweet.id || "");
+      const text = String(tweet.full_text || tweet.text || "").trim();
+      if (!tweetId || !text) continue;
+      const rawDate = String(tweet.created_at || "");
+      const postedIso = rawDate && !Number.isNaN(Date.parse(rawDate))
+        ? new Date(rawDate).toISOString()
+        : new Date().toISOString();
+      out.push({
+        profile_id: profile.id,
+        tweet_id: tweetId,
+        handle: handle.toLowerCase(),
+        content: text,
+        posted_at: postedIso,
+        url: `https://x.com/${handle}/status/${tweetId}`,
+        likes: Number(tweet.favorite_count || 0) || 0,
+        retweets: Number(tweet.retweet_count || 0) || 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTweetsFromCustomRss(
+  profile: { id: string; handle: string; rss_url?: string | null },
+): Promise<CryptoXPostItem[]> {
+  if (!profile.rss_url) return [];
+  const handle = profile.handle.replace(/^@/, "").toLowerCase();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const res = await fetch(profile.rss_url, { signal: ctrl.signal });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const blocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? xml.match(/<entry\b[\s\S]*?<\/entry>/gi) ?? [];
+    const out: CryptoXPostItem[] = [];
+    for (const raw of blocks.slice(0, 20)) {
+      const title = extractTag(raw, "title");
+      const desc = extractTag(raw, "description") || extractTag(raw, "content");
+      const linkMatch = raw.match(/<link[^>]+href=["']([^"']+)["']/i);
+      const link = linkMatch ? decodeXmlEntities(linkMatch[1]) : extractTag(raw, "link");
+      const guid = extractTag(raw, "guid") || extractTag(raw, "id") || link;
+      const pub = extractTag(raw, "pubDate") || extractTag(raw, "published") || "";
+      const text = decodeXmlEntities((desc || title).replace(/<[^>]+>/g, " ")).trim();
+      if (!text || !guid) continue;
+      const tweetIdMatch = (link || guid).match(/status\/(\d+)/);
+      const tweetId = tweetIdMatch ? tweetIdMatch[1] : `rss_${handle}_${guid.slice(-24)}`;
+      const postedIso = pub && !Number.isNaN(Date.parse(pub)) ? new Date(pub).toISOString() : new Date().toISOString();
+      out.push({
+        profile_id: profile.id,
+        tweet_id: tweetId,
+        handle,
+        content: text.slice(0, 800),
+        posted_at: postedIso,
+        url: link || `https://x.com/${handle}`,
+        likes: 0,
+        retweets: 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshCryptoXDigest(
+  supabase: SupabaseClient,
+  geminiApiKey: string,
+  timezone: string,
+): Promise<Record<string, unknown>> {
+  const { todayDate } = formatNowInTimezone(timezone);
+  const { data: profilesData, error: profErr } = await supabase
+    .from("crypto_x_profiles")
+    .select("*")
+    .eq("active", true)
+    .order("handle", { ascending: true });
+  if (profErr) throw profErr;
+
+  let profiles = (profilesData ?? []) as Array<{ id: string; handle: string; display_name?: string; category?: string; rss_url?: string | null }>;
+  if (profiles.length === 0) {
+    const { data: seeded } = await supabase
+      .from("crypto_x_profiles")
+      .upsert(
+        [
+          { handle: "realalphawhale", display_name: "RealAlphaWhale", category: "Whales & Alpha", active: true },
+          { handle: "royalkane_x", display_name: "RoyalKane_X", category: "Trading & Predicciones", active: true },
+        ],
+        { onConflict: "handle" },
+      )
+      .select("*");
+    profiles = (seeded ?? []) as typeof profiles;
+  }
+
+  const apifyToken = Deno.env.get("APIFY_API_TOKEN")?.trim() || "";
+  const fetchedPosts: CryptoXPostItem[] = [];
+  const providersUsed = new Set<string>();
+  const warnings: string[] = [];
+
+  if (apifyToken) {
+    const apifyPosts = await fetchTweetsFromApify(profiles, apifyToken);
+    if (apifyPosts.length > 0) {
+      fetchedPosts.push(...apifyPosts);
+      providersUsed.add("apify");
+    }
+  }
+
+  const coveredHandles = new Set(fetchedPosts.map((p) => p.handle.toLowerCase()));
+  for (const prof of profiles) {
+    const h = prof.handle.replace(/^@/, "").toLowerCase();
+    if (coveredHandles.has(h)) continue;
+    let profPosts = await fetchTweetsFromCustomRss(prof);
+    if (profPosts.length > 0) {
+      providersUsed.add("rss");
+    } else {
+      profPosts = await fetchTweetsFromSyndication(prof);
+      if (profPosts.length > 0) providersUsed.add("x_syndication");
+    }
+    if (profPosts.length === 0) {
+      warnings.push(`@${prof.display_name || prof.handle}: sin tweets públicos recientes sin APIFY_API_TOKEN.`);
+    } else {
+      fetchedPosts.push(...profPosts);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  if (fetchedPosts.length > 0) {
+    await supabase.from("crypto_x_posts").upsert(
+      fetchedPosts.map((p) => ({ ...p, fetched_at: nowIso })),
+      { onConflict: "tweet_id" },
+    );
+  }
+  for (const prof of profiles) {
+    await supabase.from("crypto_x_profiles").update({ last_fetched_at: nowIso }).eq("id", prof.id);
+  }
+
+  const since72h = new Date(Date.now() - 72 * 3600 * 1000).toISOString();
+  const activeHandles = profiles.map((p) => p.handle.toLowerCase());
+  const { data: recentDbPosts } = await supabase
+    .from("crypto_x_posts")
+    .select("handle, content, posted_at, url, likes, retweets")
+    .in("handle", activeHandles)
+    .gte("posted_at", since72h)
+    .order("posted_at", { ascending: false })
+    .limit(45);
+
+  const postsForAi = recentDbPosts && recentDbPosts.length > 0
+    ? recentDbPosts
+    : fetchedPosts.slice(0, 35).map((p) => ({
+        handle: p.handle,
+        content: p.content,
+        posted_at: p.posted_at,
+        url: p.url,
+        likes: p.likes,
+        retweets: p.retweets,
+      }));
+
+  if (postsForAi.length === 0) {
+    const emptyDigest = {
+      digest_date: todayDate,
+      market_sentiment: "neutral",
+      headline: "Sin tweets recientes disponibles para analizar hoy",
+      bullets: [
+        "No se pudieron obtener posts recientes desde X Syndication para los perfiles activos.",
+        "Configura APIFY_API_TOKEN (tier gratuito $5/mes) o un RSS personalizado en Perfiles (@) para lectura garantizada.",
+      ],
+      predictions: [],
+      by_profile: profiles.map((p) => ({
+        handle: p.display_name || p.handle,
+        summary: "Sin publicaciones recientes capturadas.",
+        top_tweet_url: `https://x.com/${p.handle}`,
+      })),
+      posts_analyzed: 0,
+      model_used: "none",
+    };
+    await supabase.from("crypto_daily_digests").upsert(emptyDigest, { onConflict: "digest_date" });
+    return {
+      ok: true,
+      digest: emptyDigest,
+      posts_fetched: 0,
+      posts_analyzed: 0,
+      providers_used: Array.from(providersUsed),
+      warnings,
+    };
+  }
+
+  const digestSchema = {
+    type: "OBJECT",
+    properties: {
+      market_sentiment: { type: "STRING", enum: ["alcista", "bajista", "mixto", "neutral"] },
+      headline: { type: "STRING", description: "Titular corto en español (máx 90 caracteres)." },
+      bullets: {
+        type: "ARRAY",
+        items: { type: "STRING" },
+        description: "5 a 7 bullets claros y accionables en español resumiendo lo más relevante comentado hoy.",
+      },
+      predictions: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            ticker: { type: "STRING" },
+            bias: { type: "STRING", enum: ["alcista", "bajista", "neutral"] },
+            target_or_levels: { type: "STRING" },
+            timeframe: { type: "STRING" },
+            author_handle: { type: "STRING" },
+            source_url: { type: "STRING" },
+          },
+          required: ["ticker", "bias", "target_or_levels", "author_handle"],
+        },
+      },
+      by_profile: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            handle: { type: "STRING" },
+            summary: { type: "STRING" },
+            top_tweet_url: { type: "STRING" },
+          },
+          required: ["handle", "summary"],
+        },
+      },
+    },
+    required: ["market_sentiment", "headline", "bullets", "predictions", "by_profile"],
+  };
+
+  const { data: aiDigest, modelUsed } = await callGeminiStructured<{
+    market_sentiment: "alcista" | "bajista" | "mixto" | "neutral";
+    headline: string;
+    bullets: string[];
+    predictions: Array<Record<string, unknown>>;
+    by_profile: Array<Record<string, unknown>>;
+  }>({
+    geminiApiKey,
+    systemPrompt: [
+      `Hoy es ${todayDate}. Eres un analista crypto senior que resume en español los tweets de cuentas clave de X.`,
+      "Resume en bullets claros lo comentado, extrae predicciones concretas con niveles/tickers/sesgo y cita siempre el @handle y la URL real del tweet.",
+      "No inventes datos ni URLs.",
+    ].join(" "),
+    contents: [{ role: "user", parts: [{ text: JSON.stringify(postsForAi) }] }],
+    schema: digestSchema,
+    models: GEMINI_SMART_MODELS,
+    temperature: 0.2,
+    maxOutputTokens: 3072,
+    timeoutMs: 18000,
+  });
+
+  const digestPayload = {
+    digest_date: todayDate,
+    market_sentiment: aiDigest.market_sentiment || "neutral",
+    headline: aiDigest.headline,
+    bullets: aiDigest.bullets ?? [],
+    predictions: aiDigest.predictions ?? [],
+    by_profile: aiDigest.by_profile ?? [],
+    posts_analyzed: postsForAi.length,
+    model_used: modelUsed,
+  };
+
+  const { data: savedDigest, error: saveErr } = await supabase
+    .from("crypto_daily_digests")
+    .upsert(digestPayload, { onConflict: "digest_date" })
+    .select("*")
+    .single();
+  if (saveErr) throw saveErr;
+
+  return {
+    ok: true,
+    digest: savedDigest,
+    posts_fetched: fetchedPosts.length,
+    posts_analyzed: postsForAi.length,
+    providers_used: Array.from(providersUsed),
+    warnings,
+  };
+}
+
+// ============================================================================
 // HTTP ENTRYPOINT
 // ============================================================================
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -2373,13 +3176,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     : "Europe/Madrid";
 
   if (mode === "health") {
-    const [gcal, dealsCheck, memCheck, habCheck, chatCheck, healthCheck] = await Promise.all([
+    const [gcal, dealsCheck, memCheck, habCheck, chatCheck, healthCheck, convCheck, xProfCheck, xDigCheck] = await Promise.all([
       pingGoogleAppsScriptV2(),
       supabase.from("deal_findings").select("id").limit(1),
       supabase.from("twin_memory").select("id").limit(1),
       supabase.from("habits").select("id").limit(1),
       supabase.from("chat_messages").select("id").limit(1),
       supabase.from("health_daily_metrics").select("id").limit(1),
+      supabase.from("chat_conversations").select("id").limit(1),
+      supabase.from("crypto_x_profiles").select("id").limit(1),
+      supabase.from("crypto_daily_digests").select("id").limit(1),
     ]);
     return jsonResponse({
       ok: true,
@@ -2388,7 +3194,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
       gmail_v3: gcal.gmail_v3,
       has_deal_findings_table: !dealsCheck.error,
       has_v3_tables: !memCheck.error && !habCheck.error && !chatCheck.error && !healthCheck.error,
+      has_v4_tables: !convCheck.error && !xProfCheck.error && !xDigCheck.error,
       has_ios_shortcut_secret: Boolean(iosShortcutSecret),
+      has_strava_config: Boolean(Deno.env.get("STRAVA_CLIENT_ID") && Deno.env.get("STRAVA_REFRESH_TOKEN")),
+      has_intervals_config: Boolean(Deno.env.get("INTERVALS_API_KEY") && Deno.env.get("INTERVALS_ATHLETE_ID")),
+      has_apify_config: Boolean(Deno.env.get("APIFY_API_TOKEN")),
       models: GEMINI_MODELS,
     });
   }
@@ -2426,13 +3236,80 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
   }
 
-  if (mode === "chat_history") {
+  if (mode === "list_conversations") {
     try {
       const { data, error } = await supabase
+        .from("chat_conversations")
+        .select("id, title, created_at, updated_at")
+        .order("updated_at", { ascending: false })
+        .limit(25);
+      if (error) {
+        if (isMissingSchemaError(error)) return jsonResponse({ ok: true, conversations: [] });
+        throw error;
+      }
+      return jsonResponse({ ok: true, conversations: data ?? [] });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "get_conversation") {
+    try {
+      const convId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "";
+      if (!convId) return jsonResponse({ ok: false, error: "Falta conversation_id." }, 400);
+      const { data, error } = await supabase
+        .from("chat_messages")
+        .select("id, conversation_id, role, content, executed, source, created_at")
+        .eq("conversation_id", convId)
+        .order("created_at", { ascending: true })
+        .limit(50);
+      if (error) throw error;
+      return jsonResponse({ ok: true, messages: data ?? [] });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "delete_conversation") {
+    try {
+      const convId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "";
+      if (!convId) return jsonResponse({ ok: false, error: "Falta conversation_id." }, 400);
+      const { error } = await supabase.from("chat_conversations").delete().eq("id", convId);
+      if (error) throw error;
+      return jsonResponse({ ok: true, deleted_id: convId });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "rename_conversation") {
+    try {
+      const convId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "";
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      if (!convId || !title) return jsonResponse({ ok: false, error: "Falta conversation_id o title." }, 400);
+      const { data, error } = await supabase
+        .from("chat_conversations")
+        .update({ title: title.slice(0, 80) })
+        .eq("id", convId)
+        .select("*")
+        .single();
+      if (error) throw error;
+      return jsonResponse({ ok: true, conversation: data });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "chat_history") {
+    try {
+      const convId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "";
+      let q = supabase
         .from("chat_messages")
         .select("id, role, content, executed, source, created_at")
         .order("created_at", { ascending: false })
         .limit(30);
+      if (convId) q = q.eq("conversation_id", convId);
+      const { data, error } = await q;
       if (error) throw error;
       return jsonResponse({ ok: true, messages: (data ?? []).reverse() });
     } catch (err) {
@@ -2569,8 +3446,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
         max_price: typeof body.max_price === "number" ? body.max_price : null,
         min_temp: typeof body.min_temp === "number" ? body.min_temp : undefined,
         browse_hot: Boolean(body.browse_hot),
+        force_live: Boolean(body.force_live),
       });
       return jsonResponse(scanRes);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (mode === "refresh_crypto_x") {
+    try {
+      const digestOut = await refreshCryptoXDigest(supabase, geminiApiKey, timezone);
+      return jsonResponse(digestOut);
     } catch (err) {
       return jsonResponse({ ok: false, error: formatError(err) }, 500);
     }
@@ -2604,6 +3491,39 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
+  if (mode === "transcribe") {
+    const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
+    const audioMimeType = typeof body.audioMimeType === "string" ? body.audioMimeType.trim() : "audio/wav";
+    if (!audioBase64) {
+      return jsonResponse({ ok: false, error: "Falta audioBase64 para transcribir." }, 400);
+    }
+    try {
+      const { data, modelUsed } = await callGeminiStructured<{ transcript: string }>({
+        geminiApiKey,
+        systemPrompt: "Transcribe literalmente el audio en español. Devuelve solo la transcripción limpia sin comillas.",
+        contents: [{
+          role: "user",
+          parts: [
+            { inline_data: { mime_type: audioMimeType, data: audioBase64 } },
+            { text: "Transcribe este audio en español." },
+          ],
+        }],
+        schema: {
+          type: "OBJECT",
+          properties: { transcript: { type: "STRING" } },
+          required: ["transcript"],
+        },
+        models: GEMINI_FAST_MODELS,
+        temperature: 0.0,
+        maxOutputTokens: 220,
+        timeoutMs: 8000,
+      });
+      return jsonResponse({ ok: true, transcript: (data.transcript || "").trim(), model_used: modelUsed });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: `Error transcribiendo audio: ${formatError(err)}` }, 502);
+    }
+  }
+
   // Modo Asistente Gemini (PWA, Siri / Atajos iOS o Hoja de Compartir iOS)
   let rawText = typeof body.text === "string" ? body.text.trim() : "";
   if (mode === "share_sheet" && rawText && !rawText.startsWith("[Compartido")) {
@@ -2612,19 +3532,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const text = rawText;
   const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : undefined;
   const audioMimeType = typeof body.audioMimeType === "string" ? body.audioMimeType.trim() : "audio/mp4";
+  const imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : undefined;
+  const imageMimeType = typeof body.imageMimeType === "string" ? body.imageMimeType.trim() : "image/jpeg";
+  const modelMode = typeof body.model_mode === "string" ? body.model_mode : "auto";
+  let conversationId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "";
+  let conversationTitle = "";
   let history: ChatHistoryItem[] = Array.isArray(body.history) ? (body.history as ChatHistoryItem[]) : [];
 
-  if (!text && !audioBase64) {
-    return jsonResponse({ ok: false, error: "Envía 'text' o 'audioBase64'." }, 400);
+  if (!text && !audioBase64 && !imageBase64) {
+    return jsonResponse({ ok: false, error: "Envía 'text', 'audioBase64' o 'imageBase64'." }, 400);
   }
 
   if (history.length === 0) {
     try {
-      const { data: recentChat } = await supabase
+      let q = supabase
         .from("chat_messages")
         .select("role, content")
         .order("created_at", { ascending: false })
         .limit(8);
+      if (conversationId) q = q.eq("conversation_id", conversationId);
+      const { data: recentChat } = await q;
       if (recentChat && recentChat.length > 0) {
         history = (recentChat as ChatHistoryItem[]).reverse();
       }
@@ -2635,12 +3562,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   let classified: GeminiResult;
   let modelUsed = "";
+  let autoRoute: GeminiAutoRoute = "auto-fast";
   try {
     const contextData = await fetchUserContext(supabase, timezone);
     const aiOut = await askGeminiAssistant({
       text,
       audioBase64,
       audioMimeType,
+      imageBase64,
+      imageMimeType,
+      modelMode,
       history,
       timezone,
       contextData,
@@ -2648,6 +3579,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
     classified = aiOut.result;
     modelUsed = aiOut.modelUsed;
+    autoRoute = aiOut.autoRoute;
   } catch (err) {
     return jsonResponse({ ok: false, error: `Error analizando con Gemini: ${formatError(err)}` }, 502);
   }
@@ -2981,31 +3913,62 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const chatSource = mode === "ios_shortcut" || mode === "share_sheet" ? mode : "pwa";
   try {
-    await supabase.from("chat_messages").insert([
+    if (!conversationId) {
+      const derivedTitle = (effectiveRawText || "Nueva conversación").replace(/\s+/g, " ").trim().slice(0, 48) || "Nueva conversación";
+      const { data: newConv } = await supabase
+        .from("chat_conversations")
+        .insert({ title: derivedTitle })
+        .select("id, title")
+        .maybeSingle();
+      if (newConv?.id) {
+        conversationId = String(newConv.id);
+        conversationTitle = String(newConv.title || derivedTitle);
+      }
+    } else {
+      await supabase
+        .from("chat_conversations")
+        .update({ updated_at: new Date().toISOString() })
+        .eq("id", conversationId);
+    }
+
+    const msgRows = [
       {
+        ...(conversationId ? { conversation_id: conversationId } : {}),
         role: "user",
         content: effectiveRawText || "Nota de voz",
         executed: [],
         source: chatSource,
       },
       {
+        ...(conversationId ? { conversation_id: conversationId } : {}),
         role: "assistant",
         content: classified.reply || "Listo.",
         executed,
         source: chatSource,
       },
-    ]);
+    ];
+    const { error: msgErr } = await supabase.from("chat_messages").insert(msgRows);
+    if (msgErr && conversationId && isMissingSchemaError(msgErr)) {
+      await supabase.from("chat_messages").insert([
+        { role: "user", content: effectiveRawText || "Nota de voz", executed: [], source: chatSource },
+        { role: "assistant", content: classified.reply || "Listo.", executed, source: chatSource },
+      ]);
+    }
   } catch {
     // Do not fail assistant response if chat_messages insert fails
   }
 
   return jsonResponse({
     ok: errors.length === 0 || executed.length > 0,
+    conversation_id: conversationId || null,
+    conversation_title: conversationTitle || null,
     transcript: classified.transcript || null,
     reply: classified.reply,
     spoken_reply: stripMarkdownForSpeech(classified.reply),
     summary: classified.reply,
     model_used: modelUsed,
+    auto_route: autoRoute,
+    follow_ups: (classified.follow_ups || []).slice(0, 2),
     executed,
     errors,
   });

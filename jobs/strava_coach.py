@@ -11,6 +11,7 @@ import httpx
 from jobs.db import (
     MIGUEL_RUNNING_PROFILE,
     call_gemini_json,
+    get_env_optional,
     get_env_required,
     get_supabase,
     http_request_with_retry,
@@ -99,48 +100,284 @@ def fetch_recent_strava_runs(client: httpx.Client, access_token: str, days: int 
     ]
 
 
-def sync_new_runs(strava_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def normalize_strava_cadence(raw_cadence: Any) -> int | None:
+    if raw_cadence is None:
+        return None
+    try:
+        val = float(raw_cadence)
+    except (TypeError, ValueError):
+        return None
+    if val <= 0:
+        return None
+    return round(val * 2) if val < 120 else round(val)
+
+
+def downsample_streams(raw_streams: dict[str, Any], target_points: int = 100) -> dict[str, Any] | None:
+    dist_arr = (raw_streams.get("distance") or {}).get("data") or []
+    time_arr = (raw_streams.get("time") or {}).get("data") or []
+    hr_arr = (raw_streams.get("heartrate") or {}).get("data") or []
+    cad_arr = (raw_streams.get("cadence") or {}).get("data") or []
+    watts_arr = (raw_streams.get("watts") or {}).get("data") or []
+    alt_arr = (raw_streams.get("altitude") or {}).get("data") or []
+    vel_arr = (raw_streams.get("velocity_smooth") or {}).get("data") or []
+
+    total_len = max(len(dist_arr), len(time_arr), len(hr_arr), len(watts_arr))
+    if total_len < 4:
+        return None
+
+    step = max(1, total_len // target_points)
+    out_dist: list[float] = []
+    out_pace: list[float | None] = []
+    out_hr: list[int | None] = []
+    out_watts: list[int | None] = []
+    out_cad: list[int | None] = []
+    out_alt: list[float | None] = []
+
+    for i in range(0, total_len, step):
+        d_m = float(dist_arr[i]) if i < len(dist_arr) else 0.0
+        out_dist.append(round(d_m / 1000.0, 2))
+
+        vel = float(vel_arr[i]) if i < len(vel_arr) and vel_arr[i] is not None else 0.0
+        pace = round(1000.0 / vel, 1) if vel > 0.8 else None
+        out_pace.append(pace if pace and pace < 720 else None)
+
+        hr = float(hr_arr[i]) if i < len(hr_arr) and hr_arr[i] is not None else 0.0
+        out_hr.append(round(hr) if hr > 40 else None)
+
+        w = float(watts_arr[i]) if i < len(watts_arr) and watts_arr[i] is not None else 0.0
+        out_watts.append(round(w) if w > 0 else None)
+
+        cad = normalize_strava_cadence(cad_arr[i]) if i < len(cad_arr) else None
+        out_cad.append(cad)
+
+        alt = round(float(alt_arr[i]), 1) if i < len(alt_arr) and alt_arr[i] is not None else None
+        out_alt.append(alt)
+
+    return {
+        "distance_km": out_dist,
+        "pace_sec_km": out_pace,
+        "hr": out_hr,
+        "watts": out_watts,
+        "cadence": out_cad,
+        "altitude": out_alt,
+    }
+
+
+def fetch_strava_activity_detail_and_streams(
+    client: httpx.Client,
+    access_token: str,
+    strava_id: int,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    headers = {"Authorization": f"Bearer {access_token}"}
+    detail: dict[str, Any] | None = None
+    streams: dict[str, Any] | None = None
+    try:
+        det_resp = http_request_with_retry(
+            client,
+            "GET",
+            f"https://www.strava.com/api/v3/activities/{strava_id}",
+            headers=headers,
+            retries=2,
+        )
+        if det_resp.status_code == 200:
+            detail = det_resp.json()
+    except Exception as exc:
+        logger.debug("Detalle Strava %s no disponible: %s", strava_id, exc)
+
+    try:
+        st_resp = http_request_with_retry(
+            client,
+            "GET",
+            f"https://www.strava.com/api/v3/activities/{strava_id}/streams",
+            headers=headers,
+            params={
+                "keys": "time,distance,heartrate,cadence,watts,altitude,velocity_smooth,grade_smooth",
+                "key_by_type": "true",
+            },
+            retries=2,
+        )
+        if st_resp.status_code == 200:
+            streams = downsample_streams(st_resp.json(), target_points=100)
+    except Exception as exc:
+        logger.debug("Streams Strava %s no disponibles: %s", strava_id, exc)
+
+    return detail, streams
+
+
+def sync_new_runs(
+    client: httpx.Client,
+    access_token: str,
+    strava_runs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     supabase = get_supabase()
-    existing_res = supabase.table("running_activities").select("strava_id").execute()
-    existing_ids = {int(row["strava_id"]) for row in (existing_res.data or [])}
+    existing_res = supabase.table("running_activities").select("strava_id, streams_json").execute()
+    existing_map = {
+        int(row["strava_id"]): bool(row.get("streams_json"))
+        for row in (existing_res.data or [])
+        if row.get("strava_id") is not None
+    }
 
     inserted_runs: list[dict[str, Any]] = []
+    enriched_existing = 0
     for act in strava_runs:
         strava_id = int(act["id"])
-        if strava_id in existing_ids:
+        already_exists = strava_id in existing_map
+        has_streams = existing_map.get(strava_id, False)
+        if already_exists and (has_streams or enriched_existing >= 5):
             continue
 
-        distance_km = round(float(act.get("distance") or 0.0) / 1000.0, 3)
-        moving_time_sec = int(act.get("moving_time") or 0)
-        avg_pace_sec_km = (
-            round(moving_time_sec / distance_km, 2)
-            if distance_km > 0 and moving_time_sec > 0
-            else None
-        )
-        activity_date = act.get("start_date") or datetime.now(timezone.utc).isoformat()
+        detail, streams_json = fetch_strava_activity_detail_and_streams(client, access_token, strava_id)
+        src = detail or act
 
-        record = {
+        distance_km = round(float(src.get("distance") or 0.0) / 1000.0, 3)
+        moving_time_sec = int(src.get("moving_time") or 0)
+        if distance_km <= 0 or moving_time_sec <= 0:
+            continue
+        avg_pace_sec_km = round(moving_time_sec / distance_km, 2)
+        activity_date = src.get("start_date") or datetime.now(timezone.utc).isoformat()
+
+        raw_splits = src.get("splits_metric") or []
+        splits_json = [
+            {
+                "split": sp.get("split"),
+                "distance_km": round(float(sp.get("distance") or 0) / 1000.0, 2),
+                "moving_time_sec": int(sp.get("moving_time") or sp.get("elapsed_time") or 0),
+                "pace_sec_km": round(
+                    float(sp.get("moving_time") or sp.get("elapsed_time") or 0)
+                    / max(0.1, float(sp.get("distance") or 0) / 1000.0),
+                    1,
+                ),
+                "avg_hr": round(sp["average_heartrate"]) if sp.get("average_heartrate") else None,
+                "elev_diff": round(float(sp["elevation_difference"]), 1)
+                if sp.get("elevation_difference") is not None
+                else None,
+                "pace_zone": sp.get("pace_zone"),
+            }
+            for sp in raw_splits
+        ] or None
+
+        record: dict[str, Any] = {
+            "external_id": f"strava_{strava_id}",
             "strava_id": strava_id,
-            "name": str(act.get("name") or "Carrera Strava"),
+            "source": "strava",
+            "name": str(src.get("name") or "Carrera Strava"),
             "activity_date": activity_date,
             "distance_km": distance_km,
             "moving_time_sec": moving_time_sec,
             "avg_pace_sec_km": avg_pace_sec_km,
-            "avg_hr": act.get("average_heartrate"),
-            "max_hr": act.get("max_heartrate"),
-            "elevation_gain": act.get("total_elevation_gain"),
+            "avg_hr": src.get("average_heartrate"),
+            "max_hr": src.get("max_heartrate"),
+            "elevation_gain": src.get("total_elevation_gain"),
+            "avg_watts": round(src["average_watts"]) if src.get("average_watts") else None,
+            "weighted_avg_watts": round(src["weighted_average_watts"]) if src.get("weighted_average_watts") else None,
+            "max_watts": round(src["max_watts"]) if src.get("max_watts") else None,
+            "avg_cadence": normalize_strava_cadence(src.get("average_cadence")),
+            "elev_high": round(src["elev_high"]) if src.get("elev_high") is not None else None,
+            "elev_low": round(src["elev_low"]) if src.get("elev_low") is not None else None,
+            "calories": round(src["calories"]) if src.get("calories") else None,
+            "suffer_score": round(src["suffer_score"]) if src.get("suffer_score") is not None else None,
+            "splits_json": splits_json,
+            "streams_json": streams_json,
+            "device_name": src.get("device_name"),
         }
-        res = supabase.table("running_activities").insert(record).execute()
-        if res.data:
+        res = supabase.table("running_activities").upsert(record, on_conflict="external_id").execute()
+        if already_exists:
+            enriched_existing += 1
+        elif res.data:
             inserted_runs.append(res.data[0])
 
         # Marcar como completada la sesión del plan que coincida con la fecha de la carrera
-        run_day = str(act.get("start_date_local") or activity_date)[:10]
+        run_day = str(src.get("start_date_local") or activity_date)[:10]
         supabase.table("training_plan").update({"status": "completed"}).eq("planned_date", run_day).in_(
             "status", ["planned", "adapted"]
         ).execute()
 
     return inserted_runs
+
+
+def sync_intervals_optional(client: httpx.Client) -> int:
+    api_key = get_env_optional("INTERVALS_API_KEY")
+    athlete_id = get_env_optional("INTERVALS_ATHLETE_ID") or "0"
+    if not api_key:
+        return 0
+    supabase = get_supabase()
+    newest = date.today().isoformat()
+    oldest = (date.today() - timedelta(days=21)).isoformat()
+    imported = 0
+
+    try:
+        act_resp = http_request_with_retry(
+            client,
+            "GET",
+            f"https://intervals.icu/api/v1/athlete/{athlete_id}/activities",
+            auth=("API_KEY", api_key),
+            params={"oldest": oldest, "newest": newest},
+            retries=2,
+        )
+        if act_resp.status_code == 200:
+            for a in act_resp.json() or []:
+                if "run" not in str(a.get("type") or "").lower():
+                    continue
+                dist_km = round(float(a.get("distance") or 0) / 1000.0, 3)
+                moving_sec = int(a.get("moving_time") or a.get("elapsed_time") or 0)
+                if dist_km <= 0.1 or moving_sec <= 30:
+                    continue
+                rec = {
+                    "external_id": f"intervals_{a['id']}",
+                    "source": "intervals",
+                    "name": str(a.get("name") or "Carrera Intervals.icu"),
+                    "activity_date": a.get("start_date_local") or a.get("start_date") or datetime.now(timezone.utc).isoformat(),
+                    "distance_km": dist_km,
+                    "moving_time_sec": moving_sec,
+                    "avg_pace_sec_km": round(moving_sec / dist_km, 2),
+                    "avg_hr": a.get("average_heartrate"),
+                    "max_hr": a.get("max_heartrate"),
+                    "elevation_gain": a.get("total_elevation_gain"),
+                    "avg_watts": a.get("icu_average_watts") or a.get("average_watts"),
+                    "weighted_avg_watts": a.get("icu_weighted_avg_watts"),
+                    "avg_cadence": normalize_strava_cadence(a.get("average_cadence")),
+                    "avg_stride_length_m": a.get("average_stride"),
+                    "ground_contact_time_ms": a.get("icu_ground_contact_time"),
+                    "vertical_oscillation_cm": a.get("icu_vertical_oscillation"),
+                    "calories": a.get("calories"),
+                    "suffer_score": a.get("icu_training_load"),
+                }
+                supabase.table("running_activities").upsert(rec, on_conflict="external_id").execute()
+                imported += 1
+    except Exception as exc:
+        logger.warning("Intervals.icu activities error: %s", exc)
+
+    try:
+        well_resp = http_request_with_retry(
+            client,
+            "GET",
+            f"https://intervals.icu/api/v1/athlete/{athlete_id}/wellness",
+            auth=("API_KEY", api_key),
+            params={"oldest": oldest, "newest": newest},
+            retries=2,
+        )
+        if well_resp.status_code == 200:
+            for w in (well_resp.json() or [])[-14:]:
+                m_date = str(w.get("id") or "")[:10]
+                if not m_date:
+                    continue
+                sleep_h = round(float(w["sleepSecs"]) / 3600.0, 2) if w.get("sleepSecs") else None
+                supabase.table("health_daily_metrics").upsert(
+                    {
+                        "metric_date": m_date,
+                        "steps": w.get("steps"),
+                        "sleep_hours": sleep_h,
+                        "resting_hr": w.get("restingHR"),
+                        "hrv_ms": w.get("hrv"),
+                        "weight_kg": w.get("weight"),
+                        "source": "intervals_icu",
+                    },
+                    on_conflict="metric_date",
+                ).execute()
+    except Exception as exc:
+        logger.warning("Intervals.icu wellness error: %s", exc)
+
+    return imported
 
 
 def ask_gemini_to_adapt_plan(
@@ -182,8 +419,9 @@ def run_strava_coach(force_adapt: bool = False) -> int:
         strava_runs = fetch_recent_strava_runs(client, access_token, days=30)
         logger.info("Carreras obtenidas de Strava (últimos 30d): %d", len(strava_runs))
 
-        new_runs = sync_new_runs(strava_runs)
-        logger.info("Nuevas carreras guardadas en Supabase: %d", len(new_runs))
+        new_runs = sync_new_runs(client, access_token, strava_runs)
+        intervals_count = sync_intervals_optional(client)
+        logger.info("Nuevas carreras guardadas en Supabase: %d (Intervals.icu: %d)", len(new_runs), intervals_count)
 
         if not new_runs and not force_adapt:
             logger.info("No hay carreras nuevas desde la última ejecución. Sin cambios.")
@@ -192,7 +430,7 @@ def run_strava_coach(force_adapt: bool = False) -> int:
         four_weeks_ago = (datetime.now(timezone.utc) - timedelta(days=28)).isoformat()
         recent_res = (
             supabase.table("running_activities")
-            .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, rpe_notes")
+            .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, elev_high, calories, splits_json, rpe_notes")
             .gte("activity_date", four_weeks_ago)
             .order("activity_date", desc=True)
             .execute()

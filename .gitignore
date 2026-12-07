@@ -18,6 +18,7 @@ web-publica/dist/
 
 # Supabase local
 .supabase/
+supabase/.temp/
 
 # Node / Editor / SO
 node_modules/

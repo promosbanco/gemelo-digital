@@ -1,10 +1,20 @@
-const CACHE_NAME = "gemelo-digital-pwa-v9";
+const CACHE_NAME = "gemelo-digital-pwa-v11";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
-  "./app.js",
-  "./manifest.json"
+  "./manifest.json",
+  "./js/main.js",
+  "./js/config.js",
+  "./js/utils.js",
+  "./js/auth.js",
+  "./js/ui.js",
+  "./js/voice.js",
+  "./js/chat.js",
+  "./js/agenda.js",
+  "./js/running.js",
+  "./js/deals.js",
+  "./js/crypto.js"
 ];
 
 self.addEventListener("install", (event) => {

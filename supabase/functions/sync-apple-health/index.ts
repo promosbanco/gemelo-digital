@@ -1,18 +1,25 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v2.3";
+const EDGE_VERSION = "v4.0";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-apple-health-secret, x-ios-shortcut-secret",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
 const GEMINI_MODELS = [
-  "gemini-3.6-flash",
   "gemini-3-flash-preview",
-  "gemini-3.5-flash",
+  "gemini-flash-lite-latest",
   "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+];
+
+const GEMINI_FAST_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
 ];
 
 const MIGUEL_SAN_SILVESTRE_PROFILE = {
@@ -281,7 +288,7 @@ async function adaptTrainingPlanWithGemini(
   const [actRes, planRes, healthRes] = await Promise.all([
     supabase
       .from("running_activities")
-      .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, rpe_notes, source")
+      .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, elev_high, calories, splits_json, rpe_notes, source")
       .gte("activity_date", fourWeeksAgo)
       .order("activity_date", { ascending: false })
       .limit(20),
@@ -370,7 +377,7 @@ async function adaptTrainingPlanWithGemini(
         responseMimeType: "application/json",
         responseSchema: COACH_RESPONSE_SCHEMA,
       };
-      if (!model.includes("2.5")) {
+      if (model.includes("flash-lite") || model.includes("3-flash-preview")) {
         generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
       }
 
@@ -445,12 +452,671 @@ async function adaptTrainingPlanWithGemini(
   };
 }
 
+async function callGeminiSimpleStructured<T>(params: {
+  geminiApiKey: string;
+  systemPrompt: string;
+  parts: Array<Record<string, unknown>>;
+  schema: Record<string, unknown>;
+  models?: string[];
+  maxOutputTokens?: number;
+}): Promise<T> {
+  const models = params.models ?? GEMINI_FAST_MODELS;
+  let lastError = "Error llamando a Gemini";
+  for (const model of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.1,
+        maxOutputTokens: params.maxOutputTokens ?? 500,
+        responseMimeType: "application/json",
+        responseSchema: params.schema,
+      };
+      if (model.includes("flash-lite") || model.includes("3-flash-preview")) {
+        generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+      }
+      const res = await fetch(endpoint, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: params.systemPrompt }] },
+          contents: [{ role: "user", parts: params.parts }],
+          generationConfig,
+        }),
+      });
+      if (!res.ok) {
+        const errTxt = await res.text();
+        lastError = `${model} HTTP ${res.status}: ${errTxt.slice(0, 180)}`;
+        if (res.status === 404 || res.status === 429 || res.status === 503 || res.status === 400) continue;
+        throw new Error(lastError);
+      }
+      const payload = (await res.json()) as Record<string, unknown>;
+      return JSON.parse(extractGeminiJsonText(payload)) as T;
+    } catch (err) {
+      lastError = `${model}: ${formatError(err)}`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(lastError);
+}
+
+async function saveRunningWorkoutAndAdapt(params: {
+  supabase: SupabaseClient;
+  geminiApiKey: string;
+  name: string;
+  activityDateIso: string;
+  distanceKm: number;
+  movingTimeSec: number;
+  avgHr?: number | null;
+  maxHr?: number | null;
+  elevationGain?: number | null;
+  avgWatts?: number | null;
+  weightedAvgWatts?: number | null;
+  maxWatts?: number | null;
+  avgCadence?: number | null;
+  avgStrideLengthM?: number | null;
+  groundContactTimeMs?: number | null;
+  verticalOscillationCm?: number | null;
+  elevHigh?: number | null;
+  elevLow?: number | null;
+  calories?: number | null;
+  sufferScore?: number | null;
+  splitsJson?: unknown;
+  hrZonesJson?: unknown;
+  streamsJson?: unknown;
+  deviceName?: string | null;
+  rpeNotes?: string | null;
+  source: string;
+  externalId?: string;
+  stravaId?: number | null;
+  adaptPlan?: boolean;
+}): Promise<Record<string, unknown>> {
+  const avgPaceSecKm = Number((params.movingTimeSec / params.distanceKm).toFixed(2));
+  const externalId = params.externalId || `${params.source}_${params.activityDateIso.slice(0, 16)}_${Math.round(params.distanceKm * 100)}`;
+
+  const baseRecord: Record<string, unknown> = {
+    external_id: externalId,
+    source: params.source,
+    name: params.name || "Entreno Running",
+    activity_date: params.activityDateIso,
+    distance_km: Number(params.distanceKm.toFixed(3)),
+    moving_time_sec: Math.round(params.movingTimeSec),
+    avg_pace_sec_km: avgPaceSecKm,
+    avg_hr: params.avgHr && params.avgHr > 0 ? Math.round(params.avgHr) : null,
+    max_hr: params.maxHr && params.maxHr > 0 ? Math.round(params.maxHr) : null,
+    elevation_gain: params.elevationGain !== null && params.elevationGain !== undefined && params.elevationGain >= 0
+      ? Math.round(params.elevationGain)
+      : null,
+    rpe_notes: params.rpeNotes || null,
+  };
+  if (params.stravaId) baseRecord.strava_id = params.stravaId;
+
+  const extendedRecord: Record<string, unknown> = { ...baseRecord };
+  if (params.avgWatts != null && params.avgWatts > 0) extendedRecord.avg_watts = Math.round(params.avgWatts);
+  if (params.weightedAvgWatts != null && params.weightedAvgWatts > 0) extendedRecord.weighted_avg_watts = Math.round(params.weightedAvgWatts);
+  if (params.maxWatts != null && params.maxWatts > 0) extendedRecord.max_watts = Math.round(params.maxWatts);
+  if (params.avgCadence != null && params.avgCadence > 0) extendedRecord.avg_cadence = Math.round(params.avgCadence);
+  if (params.avgStrideLengthM != null && params.avgStrideLengthM > 0) extendedRecord.avg_stride_length_m = Number(params.avgStrideLengthM.toFixed(2));
+  if (params.groundContactTimeMs != null && params.groundContactTimeMs > 0) extendedRecord.ground_contact_time_ms = Math.round(params.groundContactTimeMs);
+  if (params.verticalOscillationCm != null && params.verticalOscillationCm > 0) extendedRecord.vertical_oscillation_cm = Number(params.verticalOscillationCm.toFixed(1));
+  if (params.elevHigh != null) extendedRecord.elev_high = Math.round(params.elevHigh);
+  if (params.elevLow != null) extendedRecord.elev_low = Math.round(params.elevLow);
+  if (params.calories != null && params.calories > 0) extendedRecord.calories = Math.round(params.calories);
+  if (params.sufferScore != null && params.sufferScore >= 0) extendedRecord.suffer_score = Math.round(params.sufferScore);
+  if (params.splitsJson !== undefined && params.splitsJson !== null) extendedRecord.splits_json = params.splitsJson;
+  if (params.hrZonesJson !== undefined && params.hrZonesJson !== null) extendedRecord.hr_zones_json = params.hrZonesJson;
+  if (params.streamsJson !== undefined && params.streamsJson !== null) extendedRecord.streams_json = params.streamsJson;
+  if (params.deviceName) extendedRecord.device_name = params.deviceName;
+
+  let savedActivity: Record<string, unknown> | null = null;
+  const { data: extSaved, error: upsertErr } = await params.supabase
+    .from("running_activities")
+    .upsert(extendedRecord, { onConflict: "external_id" })
+    .select("*")
+    .single();
+  if (upsertErr) {
+    const errMsg = formatError(upsertErr);
+    if (errMsg.includes("42703") || errMsg.includes("PGRST204") || errMsg.includes("column")) {
+      const { data: baseSaved, error: baseErr } = await params.supabase
+        .from("running_activities")
+        .upsert(baseRecord, { onConflict: "external_id" })
+        .select("*")
+        .single();
+      if (baseErr) throw baseErr;
+      savedActivity = baseSaved;
+    } else {
+      throw upsertErr;
+    }
+  } else {
+    savedActivity = extSaved;
+  }
+
+  const activityDay = params.activityDateIso.slice(0, 10);
+  await params.supabase
+    .from("training_plan")
+    .update({ status: "completed" })
+    .eq("planned_date", activityDay)
+    .in("status", ["planned", "adapted"]);
+
+  let coachSummary = "Entrenamiento guardado.";
+  let adaptedCount = 0;
+  let nextWorkout: Record<string, unknown> | null = null;
+  if (params.adaptPlan !== false) {
+    const coach = await adaptTrainingPlanWithGemini(
+      params.supabase,
+      params.geminiApiKey,
+      params.rpeNotes || "",
+    );
+    coachSummary = coach.coach_summary;
+    adaptedCount = coach.adapted_count;
+    nextWorkout = coach.next_workout;
+  }
+
+  return {
+    ok: true,
+    activity: savedActivity,
+    coach_summary: coachSummary,
+    adapted_count: adaptedCount,
+    next_workout: nextWorkout,
+    spoken_reply: `Carrera de ${Number(params.distanceKm.toFixed(2))} km a ${formatPace(avgPaceSecKm)} guardada. ${coachSummary}`,
+  };
+}
+
+async function parseFreeTextWorkout(
+  rawText: string,
+  geminiApiKey: string,
+): Promise<{
+  name: string;
+  activity_date: string;
+  distance_km: number;
+  moving_time_sec: number;
+  avg_hr?: number | null;
+  elevation_gain?: number | null;
+}> {
+  const { todayStr } = getMadridTodayAndDaysToRace();
+  const schema = {
+    type: "OBJECT",
+    properties: {
+      name: { type: "STRING" },
+      activity_date: { type: "STRING", description: "ISO 8601 date/time if available, else YYYY-MM-DD." },
+      distance_km: { type: "NUMBER" },
+      moving_time_sec: { type: "NUMBER" },
+      avg_hr: { type: "NUMBER" },
+      elevation_gain: { type: "NUMBER" },
+    },
+    required: ["distance_km", "moving_time_sec"],
+  };
+
+  const parsed = await callGeminiSimpleStructured<{
+    name?: string;
+    activity_date?: string;
+    distance_km: number;
+    moving_time_sec: number;
+    avg_hr?: number;
+    elevation_gain?: number;
+  }>({
+    geminiApiKey,
+    systemPrompt: `Hoy es ${todayStr}. Extrae datos de un entreno de running desde texto o volcado de Apple Salud/Atajos.`,
+    parts: [{ text: rawText.slice(0, 6000) }],
+    schema,
+    models: GEMINI_FAST_MODELS,
+  });
+
+  const iso = parsed.activity_date && !Number.isNaN(Date.parse(parsed.activity_date))
+    ? new Date(parsed.activity_date).toISOString()
+    : new Date().toISOString();
+
+  return {
+    name: (parsed.name || "Carrera Apple Salud").trim(),
+    activity_date: iso,
+    distance_km: Number(parsed.distance_km),
+    moving_time_sec: Math.round(Number(parsed.moving_time_sec)),
+    avg_hr: parsed.avg_hr ? Math.round(Number(parsed.avg_hr)) : null,
+    elevation_gain: parsed.elevation_gain ? Math.round(Number(parsed.elevation_gain)) : null,
+  };
+}
+
+async function handleHealthAutoExportPayload(
+  supabase: SupabaseClient,
+  geminiApiKey: string,
+  dataObj: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const workouts = Array.isArray(dataObj.workouts) ? (dataObj.workouts as Array<Record<string, unknown>>) : [];
+  const metrics = Array.isArray(dataObj.metrics) ? (dataObj.metrics as Array<Record<string, unknown>>) : [];
+  const { todayStr } = getMadridTodayAndDaysToRace();
+
+  // 1. Métricas diarias de Health Auto Export
+  const metricAcc: Record<string, Record<string, number>> = {};
+  for (const m of metrics) {
+    const mName = String(m.name || "").toLowerCase();
+    const pts = Array.isArray(m.data) ? (m.data as Array<Record<string, unknown>>) : [];
+    for (const pt of pts) {
+      const dateStr = String(pt.date || todayStr).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+      metricAcc[dateStr] ||= {};
+      const qty = Number(pt.qty ?? pt.Avg ?? pt.totalSleep ?? 0);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      if (mName.includes("step")) metricAcc[dateStr].steps = (metricAcc[dateStr].steps || 0) + qty;
+      else if (mName.includes("sleep")) metricAcc[dateStr].sleep_hours = Number(((metricAcc[dateStr].sleep_hours || 0) + (qty > 24 ? qty / 60 : qty)).toFixed(2));
+      else if (mName.includes("resting_heart")) metricAcc[dateStr].resting_hr = qty;
+      else if (mName.includes("heart_rate_variability")) metricAcc[dateStr].hrv_ms = qty;
+      else if (mName.includes("weight") || mName.includes("body_mass")) metricAcc[dateStr].weight_kg = qty;
+      else if (mName.includes("active_energy")) metricAcc[dateStr].active_kcal = (metricAcc[dateStr].active_kcal || 0) + qty;
+    }
+  }
+
+  let savedMetricDays = 0;
+  for (const [mDate, vals] of Object.entries(metricAcc)) {
+    const { data: existing } = await supabase.from("health_daily_metrics").select("*").eq("metric_date", mDate).maybeSingle();
+    const payload = {
+      metric_date: mDate,
+      steps: vals.steps !== undefined ? Math.round(vals.steps) : (existing?.steps ?? null),
+      sleep_hours: vals.sleep_hours !== undefined ? vals.sleep_hours : (existing?.sleep_hours ?? null),
+      resting_hr: vals.resting_hr !== undefined ? Number(vals.resting_hr.toFixed(1)) : (existing?.resting_hr ?? null),
+      hrv_ms: vals.hrv_ms !== undefined ? Number(vals.hrv_ms.toFixed(1)) : (existing?.hrv_ms ?? null),
+      weight_kg: vals.weight_kg !== undefined ? Number(vals.weight_kg.toFixed(2)) : (existing?.weight_kg ?? null),
+      active_kcal: vals.active_kcal !== undefined ? Math.round(vals.active_kcal) : (existing?.active_kcal ?? null),
+      source: "health_auto_export",
+    };
+    const { error } = await supabase.from("health_daily_metrics").upsert(payload, { onConflict: "metric_date" });
+    if (!error) savedMetricDays += 1;
+  }
+
+  // 2. Entrenos de Running de Health Auto Export
+  let savedRuns = 0;
+  let lastSavedRun: Record<string, unknown> | null = null;
+  for (const w of workouts) {
+    const wName = String(w.name || "").toLowerCase();
+    if (!wName.includes("run") && !wName.includes("corr")) continue;
+
+    const distObj = (w.distance && typeof w.distance === "object") ? (w.distance as Record<string, unknown>) : null;
+    let distKm = distObj ? Number(distObj.qty ?? 0) : Number(w.distance ?? 0);
+    const units = String(distObj?.units || "km").toLowerCase();
+    if (units === "m") distKm = distKm / 1000;
+    else if (units === "mi") distKm = distKm * 1.60934;
+    if (!Number.isFinite(distKm) || distKm <= 0.1) continue;
+
+    const durSec = Math.round(Number(w.duration ?? 0));
+    if (!Number.isFinite(durSec) || durSec <= 60) continue;
+
+    const rawStart = String(w.start || "");
+    const actIso = !Number.isNaN(Date.parse(rawStart)) ? new Date(rawStart).toISOString() : new Date().toISOString();
+
+    let avgHr: number | null = null;
+    const hrObj = (w.avgHeartRate && typeof w.avgHeartRate === "object") ? (w.avgHeartRate as Record<string, unknown>) : null;
+    if (hrObj?.qty) avgHr = Number(hrObj.qty);
+    else if (Array.isArray(w.heartRateData) && w.heartRateData.length > 0) {
+      const hrs = (w.heartRateData as Array<Record<string, unknown>>)
+        .map((h) => Number(h.Avg ?? h.qty ?? 0))
+        .filter((n) => n > 40);
+      if (hrs.length > 0) avgHr = hrs.reduce((a, b) => a + b, 0) / hrs.length;
+    }
+
+    const elevObj = (w.elevationUp && typeof w.elevationUp === "object") ? (w.elevationUp as Record<string, unknown>) : null;
+    const elev = elevObj?.qty ? Number(elevObj.qty) : null;
+
+    const res = await saveRunningWorkoutAndAdapt({
+      supabase,
+      geminiApiKey,
+      name: String(w.name || "Carrera Apple Health"),
+      activityDateIso: actIso,
+      distanceKm: distKm,
+      movingTimeSec: durSec,
+      avgHr,
+      elevationGain: elev,
+      source: "apple_fitness",
+      externalId: w.id ? `hae_${String(w.id)}` : undefined,
+      adaptPlan: false,
+    });
+    savedRuns += 1;
+    lastSavedRun = res;
+  }
+
+  let coachSummary = "";
+  let nextWorkout: Record<string, unknown> | null = null;
+  if (savedRuns > 0) {
+    const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, "");
+    coachSummary = coach.coach_summary;
+    nextWorkout = coach.next_workout;
+  }
+
+  return {
+    ok: true,
+    imported_runs: savedRuns,
+    imported_metric_days: savedMetricDays,
+    activity: lastSavedRun?.activity ?? null,
+    coach_summary: coachSummary || `Health Auto Export: ${savedRuns} carreras y ${savedMetricDays} días de salud guardados.`,
+    next_workout: nextWorkout,
+    spoken_reply: `Sincronizado Health Auto Export: ${savedRuns} carreras y ${savedMetricDays} días de métricas.`,
+  };
+}
+
+function normalizeStravaCadence(rawCadence: unknown): number | null {
+  const n = Number(rawCadence);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n < 120 ? Math.round(n * 2) : Math.round(n);
+}
+
+function downsampleStreams(
+  rawStreams: Record<string, { data?: unknown[] }>,
+  targetPoints = 100,
+): Record<string, unknown> | null {
+  const distArr = Array.isArray(rawStreams?.distance?.data) ? rawStreams.distance.data : [];
+  const timeArr = Array.isArray(rawStreams?.time?.data) ? rawStreams.time.data : [];
+  const hrArr = Array.isArray(rawStreams?.heartrate?.data) ? rawStreams.heartrate.data : [];
+  const cadArr = Array.isArray(rawStreams?.cadence?.data) ? rawStreams.cadence.data : [];
+  const wattsArr = Array.isArray(rawStreams?.watts?.data) ? rawStreams.watts.data : [];
+  const altArr = Array.isArray(rawStreams?.altitude?.data) ? rawStreams.altitude.data : [];
+  const velArr = Array.isArray(rawStreams?.velocity_smooth?.data) ? rawStreams.velocity_smooth.data : [];
+
+  const totalLen = Math.max(distArr.length, timeArr.length, hrArr.length, wattsArr.length);
+  if (totalLen < 4) return null;
+
+  const step = Math.max(1, Math.floor(totalLen / targetPoints));
+  const outDist: number[] = [];
+  const outPace: Array<number | null> = [];
+  const outHr: Array<number | null> = [];
+  const outWatts: Array<number | null> = [];
+  const outCadence: Array<number | null> = [];
+  const outAlt: Array<number | null> = [];
+
+  for (let i = 0; i < totalLen; i += step) {
+    const dM = Number(distArr[i] ?? 0);
+    outDist.push(Number((dM / 1000).toFixed(2)));
+
+    const vel = Number(velArr[i] ?? 0);
+    const pace = vel > 0.8 ? Number((1000 / vel).toFixed(1)) : null;
+    outPace.push(pace && pace < 720 ? pace : null);
+
+    const hr = Number(hrArr[i] ?? 0);
+    outHr.push(hr > 40 ? Math.round(hr) : null);
+
+    const w = Number(wattsArr[i] ?? 0);
+    outWatts.push(w > 0 ? Math.round(w) : null);
+
+    const cad = cadArr[i] !== undefined ? normalizeStravaCadence(cadArr[i]) : null;
+    outCadence.push(cad);
+
+    const alt = altArr[i] !== undefined && Number.isFinite(Number(altArr[i])) ? Number(Number(altArr[i]).toFixed(1)) : null;
+    outAlt.push(alt);
+  }
+
+  return {
+    distance_km: outDist,
+    pace_sec_km: outPace,
+    hr: outHr,
+    watts: outWatts,
+    cadence: outCadence,
+    altitude: outAlt,
+  };
+}
+
+async function syncStravaRuns(
+  supabase: SupabaseClient,
+  geminiApiKey: string,
+  resyncRecent = false,
+): Promise<Record<string, unknown>> {
+  const clientId = Deno.env.get("STRAVA_CLIENT_ID")?.trim();
+  const clientSecret = Deno.env.get("STRAVA_CLIENT_SECRET")?.trim();
+  const refreshToken = Deno.env.get("STRAVA_REFRESH_TOKEN")?.trim();
+  if (!clientId || !clientSecret || !refreshToken) {
+    return {
+      ok: false,
+      needs_strava_config: true,
+      error: "Faltan credenciales de Strava en los secretos de Supabase. Ejecuta `bash scripts/deploy_supabase.sh`.",
+    };
+  }
+
+  const tokenRes = await fetch("https://www.strava.com/oauth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  const tokenData = (await tokenRes.json()) as { access_token?: string; message?: string };
+  if (!tokenRes.ok || !tokenData.access_token) {
+    throw new Error(tokenData.message || `Error OAuth Strava HTTP ${tokenRes.status}`);
+  }
+
+  const afterEpoch = Math.floor((Date.now() - 45 * 24 * 3600 * 1000) / 1000);
+  const actRes = await fetch(`https://www.strava.com/api/v3/athlete/activities?after=${afterEpoch}&per_page=30`, {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+  });
+  if (!actRes.ok) throw new Error(`Error API Strava HTTP ${actRes.status}`);
+  const activities = (await actRes.json()) as Array<Record<string, unknown>>;
+
+  const { data: existingRows } = await supabase
+    .from("running_activities")
+    .select("strava_id, streams_json, avg_watts")
+    .not("strava_id", "is", null);
+  const existingMap = new Map<number, { hasStreams: boolean }>();
+  for (const r of existingRows ?? []) {
+    if (r.strava_id) existingMap.set(Number(r.strava_id), { hasStreams: Boolean(r.streams_json) });
+  }
+
+  const runTypes = new Set(["Run", "TrailRun", "VirtualRun"]);
+  let importedCount = 0;
+  let enrichedCount = 0;
+
+  for (const act of activities) {
+    const sType = String(act.sport_type || act.type || "");
+    if (!runTypes.has(sType)) continue;
+    const stravaId = Number(act.id);
+    if (!stravaId) continue;
+
+    const existing = existingMap.get(stravaId);
+    if (existing && (!resyncRecent || existing.hasStreams || enrichedCount >= 5)) {
+      continue;
+    }
+
+    let detail: Record<string, unknown> = act;
+    let streamsJson: Record<string, unknown> | null = null;
+    try {
+      const [detRes, stRes] = await Promise.all([
+        fetch(`https://www.strava.com/api/v3/activities/${stravaId}`, {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        }),
+        fetch(
+          `https://www.strava.com/api/v3/activities/${stravaId}/streams?keys=time,distance,heartrate,cadence,watts,altitude,velocity_smooth,grade_smooth&key_by_type=true`,
+          { headers: { Authorization: `Bearer ${tokenData.access_token}` } },
+        ),
+      ]);
+      if (detRes.ok) {
+        detail = (await detRes.json()) as Record<string, unknown>;
+      }
+      if (stRes.ok) {
+        const rawSt = (await stRes.json()) as Record<string, { data?: unknown[] }>;
+        streamsJson = downsampleStreams(rawSt, 100);
+      }
+    } catch {
+      // Fall back to summary activity fields
+    }
+
+    const distKm = Number((Number(detail.distance || act.distance || 0) / 1000).toFixed(3));
+    const movingSec = Math.round(Number(detail.moving_time || act.moving_time || 0));
+    if (distKm <= 0 || movingSec <= 0) continue;
+
+    const rawSplits = Array.isArray(detail.splits_metric) ? (detail.splits_metric as Array<Record<string, unknown>>) : [];
+    const splitsJson = rawSplits.length > 0
+      ? rawSplits.map((sp) => {
+          const dKm = Number(sp.distance || 0) / 1000;
+          const tSec = Number(sp.moving_time || sp.elapsed_time || 0);
+          return {
+            split: Number(sp.split || 0),
+            distance_km: Number(dKm.toFixed(2)),
+            moving_time_sec: Math.round(tSec),
+            pace_sec_km: dKm > 0.1 ? Number((tSec / dKm).toFixed(1)) : null,
+            avg_hr: sp.average_heartrate ? Math.round(Number(sp.average_heartrate)) : null,
+            elev_diff: sp.elevation_difference != null ? Number(Number(sp.elevation_difference).toFixed(1)) : null,
+            pace_zone: sp.pace_zone ?? null,
+          };
+        })
+      : null;
+
+    const actDate = String(detail.start_date || act.start_date || new Date().toISOString());
+    await saveRunningWorkoutAndAdapt({
+      supabase,
+      geminiApiKey,
+      name: String(detail.name || act.name || "Carrera Strava"),
+      activityDateIso: actDate,
+      distanceKm: distKm,
+      movingTimeSec: movingSec,
+      avgHr: detail.average_heartrate ? Number(detail.average_heartrate) : null,
+      maxHr: detail.max_heartrate ? Number(detail.max_heartrate) : null,
+      elevationGain: detail.total_elevation_gain ? Number(detail.total_elevation_gain) : null,
+      avgWatts: detail.average_watts ? Number(detail.average_watts) : null,
+      weightedAvgWatts: detail.weighted_average_watts ? Number(detail.weighted_average_watts) : null,
+      maxWatts: detail.max_watts ? Number(detail.max_watts) : null,
+      avgCadence: normalizeStravaCadence(detail.average_cadence),
+      elevHigh: detail.elev_high != null ? Number(detail.elev_high) : null,
+      elevLow: detail.elev_low != null ? Number(detail.elev_low) : null,
+      calories: detail.calories ? Number(detail.calories) : null,
+      sufferScore: detail.suffer_score != null ? Number(detail.suffer_score) : null,
+      splitsJson,
+      streamsJson,
+      deviceName: detail.device_name ? String(detail.device_name) : null,
+      source: "strava",
+      externalId: `strava_${stravaId}`,
+      stravaId,
+      adaptPlan: false,
+    });
+    if (existing) enrichedCount += 1;
+    else importedCount += 1;
+  }
+
+  let coachSummary = importedCount > 0
+    ? `${importedCount} carreras nuevas importadas de Strava con telemetría completa.`
+    : enrichedCount > 0
+    ? `${enrichedCount} carreras recientes enriquecidas con potencia, cadencia, splits y series.`
+    : "Strava al día: sin carreras nuevas en los últimos 45 días.";
+  let nextWorkout: Record<string, unknown> | null = null;
+  if (importedCount > 0) {
+    const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, "");
+    coachSummary = coach.coach_summary;
+    nextWorkout = coach.next_workout;
+  }
+
+  return {
+    ok: true,
+    imported_count: importedCount,
+    enriched_count: enrichedCount,
+    coach_summary: coachSummary,
+    next_workout: nextWorkout,
+  };
+}
+
+async function syncIntervalsRuns(supabase: SupabaseClient, geminiApiKey: string): Promise<Record<string, unknown>> {
+  const apiKey = Deno.env.get("INTERVALS_API_KEY")?.trim();
+  const athleteId = Deno.env.get("INTERVALS_ATHLETE_ID")?.trim() || "0";
+  if (!apiKey) {
+    return {
+      ok: false,
+      needs_intervals_config: true,
+      error: "Falta INTERVALS_API_KEY en Supabase Secrets. Conecta Intervals.icu Companion en tu iPhone (gratis) y añade tu API Key.",
+    };
+  }
+
+  const basicAuth = "Basic " + btoa(`API_KEY:${apiKey}`);
+  const newest = getMadridTodayAndDaysToRace().todayStr;
+  const oldestDt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+
+  const [actRes, wellRes] = await Promise.all([
+    fetch(`https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId)}/activities?oldest=${oldestDt}&newest=${newest}`, {
+      headers: { Authorization: basicAuth },
+    }),
+    fetch(`https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId)}/wellness?oldest=${oldestDt}&newest=${newest}`, {
+      headers: { Authorization: basicAuth },
+    }),
+  ]);
+
+  if (!actRes.ok) throw new Error(`Error API Intervals.icu HTTP ${actRes.status}`);
+  const acts = (await actRes.json()) as Array<Record<string, unknown>>;
+
+  let importedRuns = 0;
+  for (const a of acts) {
+    const aType = String(a.type || "");
+    if (!aType.toLowerCase().includes("run")) continue;
+    const distKm = Number((Number(a.distance || 0) / 1000).toFixed(3));
+    const movingSec = Math.round(Number(a.moving_time || a.elapsed_time || 0));
+    if (distKm <= 0.1 || movingSec <= 30) continue;
+
+    const extId = `intervals_${String(a.id)}`;
+    await saveRunningWorkoutAndAdapt({
+      supabase,
+      geminiApiKey,
+      name: String(a.name || "Carrera Intervals.icu"),
+      activityDateIso: String(a.start_date_local || a.start_date || new Date().toISOString()),
+      distanceKm: distKm,
+      movingTimeSec: movingSec,
+      avgHr: a.average_heartrate ? Number(a.average_heartrate) : null,
+      maxHr: a.max_heartrate ? Number(a.max_heartrate) : null,
+      elevationGain: a.total_elevation_gain ? Number(a.total_elevation_gain) : null,
+      avgWatts: a.icu_average_watts ? Number(a.icu_average_watts) : (a.average_watts ? Number(a.average_watts) : null),
+      weightedAvgWatts: a.icu_weighted_avg_watts ? Number(a.icu_weighted_avg_watts) : null,
+      avgCadence: normalizeStravaCadence(a.average_cadence),
+      avgStrideLengthM: a.average_stride ? Number(a.average_stride) : null,
+      groundContactTimeMs: a.icu_ground_contact_time ? Number(a.icu_ground_contact_time) : null,
+      verticalOscillationCm: a.icu_vertical_oscillation ? Number(a.icu_vertical_oscillation) : null,
+      calories: a.calories ? Number(a.calories) : null,
+      sufferScore: a.icu_training_load ? Number(a.icu_training_load) : null,
+      source: "intervals",
+      externalId: extId,
+      adaptPlan: false,
+    });
+    importedRuns += 1;
+  }
+
+  let savedWellnessDays = 0;
+  if (wellRes.ok) {
+    const wellRows = (await wellRes.json()) as Array<Record<string, unknown>>;
+    for (const w of wellRows.slice(-14)) {
+      const mDate = String(w.id || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(mDate)) continue;
+      const sleepHours = w.sleepSecs ? Number((Number(w.sleepSecs) / 3600).toFixed(2)) : null;
+      const payload = {
+        metric_date: mDate,
+        steps: w.steps != null ? Math.round(Number(w.steps)) : null,
+        sleep_hours: sleepHours,
+        resting_hr: w.restingHR != null ? Number(w.restingHR) : null,
+        hrv_ms: w.hrv != null ? Number(w.hrv) : null,
+        weight_kg: w.weight != null ? Number(w.weight) : null,
+        source: "intervals_icu",
+      };
+      const { error } = await supabase.from("health_daily_metrics").upsert(payload, { onConflict: "metric_date" });
+      if (!error) savedWellnessDays += 1;
+    }
+  }
+
+  let coachSummary = `Intervals.icu: ${importedRuns} carreras y ${savedWellnessDays} días de salud sincronizados.`;
+  let nextWorkout: Record<string, unknown> | null = null;
+  if (importedRuns > 0) {
+    const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, "");
+    coachSummary = coach.coach_summary;
+    nextWorkout = coach.next_workout;
+  }
+
+  return {
+    ok: true,
+    imported_count: importedRuns,
+    wellness_days: savedWellnessDays,
+    coach_summary: coachSummary,
+    next_workout: nextWorkout,
+  };
+}
+
 Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
-  if (req.method !== "POST") {
-    return jsonResponse({ ok: false, error: "Método no permitido. Usa POST." }, 405);
+  if (req.method !== "POST" && req.method !== "GET") {
+    return jsonResponse({ ok: false, error: "Método no permitido. Usa POST o GET." }, 405);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -463,7 +1129,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "Faltan variables de entorno en Supabase." }, 500);
   }
 
-  const urlSecret = new URL(req.url).searchParams.get("secret")?.trim() || "";
+  const reqUrl = new URL(req.url);
+  const urlSecret = reqUrl.searchParams.get("secret")?.trim() || "";
   const incomingSecret = (
     req.headers.get("x-apple-health-secret") ||
     req.headers.get("x-ios-shortcut-secret") ||
@@ -486,14 +1153,39 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ ok: false, error: "Sesión inválida o secreto incorrecto." }, 401);
     }
   } else {
-    return jsonResponse({ ok: false, error: "Se requiere Bearer JWT o cabecera x-apple-health-secret." }, 401);
+    return jsonResponse({ ok: false, error: "Se requiere Bearer JWT o secreto válido." }, 401);
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    return jsonResponse({ ok: false, error: "El cuerpo debe ser JSON válido." }, 400);
+  let body: Record<string, unknown> = {};
+  if (req.method === "GET") {
+    const distParam = reqUrl.searchParams.get("dist") || reqUrl.searchParams.get("distance_km");
+    const minParam = reqUrl.searchParams.get("min") || reqUrl.searchParams.get("duration_min");
+    const nameParam = reqUrl.searchParams.get("name");
+    if (!distParam && !minParam) {
+      return jsonResponse({ ok: true, pong: true, spoken_reply: "Conexión con Apple Salud lista." });
+    }
+    body = {
+      distance_km: distParam,
+      duration_min: minParam,
+      name: nameParam || "Carrera Apple Watch",
+      avg_hr: reqUrl.searchParams.get("hr") || reqUrl.searchParams.get("avg_hr"),
+    };
+  } else {
+    const rawBodyText = await req.text();
+    const trimmed = rawBodyText.trim();
+    if (!trimmed) {
+      return jsonResponse({ ok: false, error: "Cuerpo vacío." }, 400);
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      } else {
+        body = { raw_text: trimmed };
+      }
+    } catch {
+      body = { raw_text: trimmed };
+    }
   }
 
   if (body.mode === "ping") {
@@ -502,6 +1194,130 @@ Deno.serve(async (req: Request): Promise<Response> => {
       pong: true,
       spoken_reply: "Conexión con tu Gemelo Digital lista.",
     });
+  }
+
+  if (body.mode === "sync_strava") {
+    try {
+      const stravaOut = await syncStravaRuns(supabase, geminiApiKey, Boolean(body.resync_recent));
+      return jsonResponse(stravaOut, stravaOut.ok ? 200 : 400);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (body.mode === "sync_intervals") {
+    try {
+      const intervalsOut = await syncIntervalsRuns(supabase, geminiApiKey);
+      return jsonResponse(intervalsOut, intervalsOut.ok ? 200 : 400);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (body.mode === "import_screenshot") {
+    const imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
+    const imageMimeType = typeof body.imageMimeType === "string" ? body.imageMimeType.trim() : "image/jpeg";
+    if (!imageBase64) {
+      return jsonResponse({ ok: false, error: "Falta imageBase64 de la captura." }, 400);
+    }
+    try {
+      const { todayStr } = getMadridTodayAndDaysToRace();
+      const schema = {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING" },
+          activity_date: { type: "STRING", description: "Fecha/hora ISO o YYYY-MM-DD si aparece en la captura." },
+          distance_km: { type: "NUMBER" },
+          moving_time_sec: { type: "NUMBER" },
+          avg_hr: { type: "NUMBER" },
+          max_hr: { type: "NUMBER" },
+          elevation_gain: { type: "NUMBER" },
+        },
+        required: ["distance_km", "moving_time_sec"],
+      };
+      const extracted = await callGeminiSimpleStructured<{
+        name?: string;
+        activity_date?: string;
+        distance_km: number;
+        moving_time_sec: number;
+        avg_hr?: number;
+        max_hr?: number;
+        elevation_gain?: number;
+      }>({
+        geminiApiKey,
+        systemPrompt: `Hoy es ${todayStr}. Extrae con precisión los datos de carrera de esta captura (Apple Fitness, Salud, Strava o Garmin). Convierte duración mm:ss o hh:mm:ss a moving_time_sec.`,
+        parts: [
+          { inline_data: { mime_type: imageMimeType, data: imageBase64 } },
+          { text: "Extrae distancia en km, tiempo en movimiento en segundos, nombre, fecha, FC media/máx y desnivel." },
+        ],
+        schema,
+        models: GEMINI_MODELS,
+      });
+
+      if (!extracted.distance_km || extracted.distance_km <= 0 || !extracted.moving_time_sec || extracted.moving_time_sec <= 0) {
+        return jsonResponse({ ok: false, error: "No pude leer distancia y tiempo en esa captura." }, 400);
+      }
+
+      const actIso = extracted.activity_date && !Number.isNaN(Date.parse(extracted.activity_date))
+        ? new Date(extracted.activity_date).toISOString()
+        : new Date().toISOString();
+
+      const out = await saveRunningWorkoutAndAdapt({
+        supabase,
+        geminiApiKey,
+        name: extracted.name || "Carrera Apple Fitness",
+        activityDateIso: actIso,
+        distanceKm: Number(extracted.distance_km),
+        movingTimeSec: Math.round(Number(extracted.moving_time_sec)),
+        avgHr: extracted.avg_hr ?? null,
+        maxHr: extracted.max_hr ?? null,
+        elevationGain: extracted.elevation_gain ?? null,
+        rpeNotes: typeof body.rpe_notes === "string" ? body.rpe_notes.trim() || null : null,
+        source: "apple_fitness",
+        adaptPlan: body.adapt_plan !== false,
+      });
+      return jsonResponse(out);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  // Auto-detección de payload nativo de Health Auto Export
+  if (body.data && typeof body.data === "object") {
+    const dataObj = body.data as Record<string, unknown>;
+    if (Array.isArray(dataObj.workouts) || Array.isArray(dataObj.metrics)) {
+      try {
+        const haeOut = await handleHealthAutoExportPayload(supabase, geminiApiKey, dataObj);
+        return jsonResponse(haeOut);
+      } catch (err) {
+        return jsonResponse({ ok: false, error: formatError(err) }, 500);
+      }
+    }
+  }
+
+  // Entrada libre / Atajo iOS de 2 pasos sin JSON (Cuerpo = Archivo Entrenos / Texto)
+  if (typeof body.raw_text === "string" && body.raw_text.trim()) {
+    try {
+      const parsed = await parseFreeTextWorkout(body.raw_text, geminiApiKey);
+      if (!parsed.distance_km || parsed.distance_km <= 0 || !parsed.moving_time_sec || parsed.moving_time_sec <= 0) {
+        return jsonResponse({ ok: false, error: "No se detectó distancia y duración válidas en el texto enviado." }, 400);
+      }
+      const out = await saveRunningWorkoutAndAdapt({
+        supabase,
+        geminiApiKey,
+        name: parsed.name,
+        activityDateIso: parsed.activity_date,
+        distanceKm: parsed.distance_km,
+        movingTimeSec: parsed.moving_time_sec,
+        avgHr: parsed.avg_hr,
+        elevationGain: parsed.elevation_gain,
+        source: "apple_fitness",
+        adaptPlan: true,
+      });
+      return jsonResponse(out);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
   }
 
   if (body.mode === "adapt_only" || body.mode === "next_workout") {
@@ -604,10 +1420,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     const parsedPace = parseSpanishNum(body.avg_pace_sec_km);
-    const avgPaceSecKm = parsedPace && parsedPace > 0
-      ? parsedPace
-      : Number((movingTimeSec / distanceKm).toFixed(2));
-
     const source = typeof body.source === "string" && body.source.trim()
       ? body.source.trim()
       : "apple_fitness";
@@ -615,60 +1427,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ? body.external_id.trim()
       : `${source}_${rawDate.slice(0, 16)}_${Math.round(distanceKm * 100)}`;
 
-    const avgHrVal = parseSpanishNum(body.avg_hr);
-    const maxHrVal = parseSpanishNum(body.max_hr);
-    const elevVal = parseSpanishNum(body.elevation_gain);
-
-    const record = {
-      external_id: externalId,
-      source,
+    const out = await saveRunningWorkoutAndAdapt({
+      supabase,
+      geminiApiKey,
       name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Entreno Apple Fitness",
-      activity_date: rawDate,
-      distance_km: Number(distanceKm.toFixed(3)),
-      moving_time_sec: Math.round(movingTimeSec),
-      avg_pace_sec_km: avgPaceSecKm,
-      avg_hr: avgHrVal && avgHrVal > 0 ? Math.round(avgHrVal) : null,
-      max_hr: maxHrVal && maxHrVal > 0 ? Math.round(maxHrVal) : null,
-      elevation_gain: elevVal !== null && elevVal >= 0 ? Math.round(elevVal) : null,
-      rpe_notes: typeof body.rpe_notes === "string" && body.rpe_notes.trim() ? body.rpe_notes.trim() : null,
-    };
-
-    const { data: savedActivity, error: upsertErr } = await supabase
-      .from("running_activities")
-      .upsert(record, { onConflict: "external_id" })
-      .select("*")
-      .single();
-
-    if (upsertErr) throw upsertErr;
-
-    const activityDay = rawDate.slice(0, 10);
-    await supabase
-      .from("training_plan")
-      .update({ status: "completed" })
-      .eq("planned_date", activityDay)
-      .in("status", ["planned", "adapted"]);
-
-    let coachSummary = "Entrenamiento guardado.";
-    let adaptedCount = 0;
-    let nextWorkout: Record<string, unknown> | null = null;
-    if (body.adapt_plan !== false) {
-      const coach = await adaptTrainingPlanWithGemini(
-        supabase,
-        geminiApiKey,
-        record.rpe_notes || "",
-      );
-      coachSummary = coach.coach_summary;
-      adaptedCount = coach.adapted_count;
-      nextWorkout = coach.next_workout;
-    }
-
-    return jsonResponse({
-      ok: true,
-      activity: savedActivity,
-      coach_summary: coachSummary,
-      adapted_count: adaptedCount,
-      next_workout: nextWorkout,
+      activityDateIso: rawDate,
+      distanceKm,
+      movingTimeSec: parsedPace && parsedPace > 0 ? Math.round(parsedPace * distanceKm) : movingTimeSec,
+      avgHr: parseSpanishNum(body.avg_hr),
+      maxHr: parseSpanishNum(body.max_hr),
+      elevationGain: parseSpanishNum(body.elevation_gain),
+      rpeNotes: typeof body.rpe_notes === "string" && body.rpe_notes.trim() ? body.rpe_notes.trim() : null,
+      source,
+      externalId,
+      adaptPlan: body.adapt_plan !== false,
     });
+    return jsonResponse(out);
   } catch (err) {
     return jsonResponse({ ok: false, error: formatError(err) }, 500);
   }

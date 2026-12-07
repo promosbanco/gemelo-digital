@@ -18,10 +18,10 @@ _ENV_LOADED = False
 _SUPABASE_CLIENT: Client | None = None
 
 GEMINI_MODELS = (
-    "gemini-3.6-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.5-flash",
+    "gemini-flash-lite-latest",
     "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
 )
 
 MIGUEL_RUNNING_PROFILE: dict[str, Any] = {
@@ -55,6 +55,7 @@ def call_gemini_json(
     user_payload: str,
     response_schema: dict[str, Any],
     temperature: float = 0.2,
+    max_output_tokens: int = 2048,
 ) -> dict[str, Any]:
     """Llama a la cadena Gemini 3.x Flash con Structured Output y filtrado de partes thought."""
     gemini_api_key = get_env_required("GEMINI_API_KEY")
@@ -67,10 +68,11 @@ def call_gemini_json(
         )
         gen_cfg: dict[str, Any] = {
             "temperature": temperature,
+            "maxOutputTokens": max_output_tokens,
             "responseMimeType": "application/json",
             "responseSchema": response_schema,
         }
-        if "2.5" not in model:
+        if "flash-lite" in model or "3-flash-preview" in model:
             gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
 
         try:
@@ -89,12 +91,22 @@ def call_gemini_json(
                 continue
             resp.raise_for_status()
             payload = resp.json()
-            parts = payload["candidates"][0]["content"]["parts"]
+            cand = (payload.get("candidates") or [{}])[0]
+            if cand.get("finishReason") == "MAX_TOKENS":
+                last_err = f"{model}: JSON truncado (MAX_TOKENS)"
+                logger.warning("Respuesta truncada en %s", model)
+                continue
+            parts = cand.get("content", {}).get("parts", [])
             raw_text = "".join(
                 p.get("text", "")
                 for p in parts
                 if not p.get("thought") and isinstance(p.get("text"), str)
             ).strip()
+            if raw_text.startswith("```"):
+                raw_text = raw_text.lstrip("`")
+                if raw_text.lower().startswith("json"):
+                    raw_text = raw_text[4:]
+                raw_text = raw_text.rstrip("`").strip()
             if not raw_text:
                 last_err = f"{model}: respuesta vacía"
                 continue

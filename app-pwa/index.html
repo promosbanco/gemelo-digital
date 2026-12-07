@@ -3,24 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Gemelo Digital</title>
-  <meta name="theme-color" content="#f5f6fa" />
+  <title>Gemini · Gemelo Digital</title>
+  <meta name="theme-color" content="#ffffff" id="meta-theme-color" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Gemelo" />
   <link rel="manifest" href="./manifest.json" />
   <link
     rel="apple-touch-icon"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230066ff'/%3E%3Cpath d='M256 122l28 84 84 28-84 28-28 84-28-84-84-28 84-28 28-84z' fill='%23ffffff'/%3E%3C/svg%3E"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%234285f4'/%3E%3Cstop offset='50%25' stop-color='%239b72cb'/%3E%3Cstop offset='100%25' stop-color='%23d96570'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Cpath d='M256 122l28 84 84 28-84 28-28 84-28-84-84-28 84-28 28-84z' fill='%23ffffff'/%3E%3C/svg%3E"
   />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- SPLASH DE ARRANQUE PARA EVITAR PARPADEO DEL LOGIN -->
+  <svg width="0" height="0" class="hidden" aria-hidden="true">
+    <defs>
+      <linearGradient id="gem-grad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#4285f4" />
+        <stop offset="50%" stop-color="#9b72cb" />
+        <stop offset="100%" stop-color="#d96570" />
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <!-- SPLASH DE ARRANQUE -->
   <div id="auth-boot" class="auth-boot">
-    <div class="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 3l2.4 7.2L22 12l-7.6 1.8L12 21l-2.4-7.2L2 12l7.6-1.8L12 3z" />
+    <div class="brand-mark gemini-spark-bg" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
+        <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" />
       </svg>
     </div>
     <span>Restaurando sesión...</span>
@@ -30,19 +40,19 @@
   <section id="login-view" class="login-view hidden">
     <div class="login-card">
       <div class="login-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 3l2.4 7.2L22 12l-7.6 1.8L12 21l-2.4-7.2L2 12l7.6-1.8L12 3z" />
+        <div class="brand-mark gemini-spark-bg" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+            <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" />
           </svg>
         </div>
         <div>
-          <h1>Gemelo Digital</h1>
-          <p>Tu asistente personal con Gemini</p>
+          <h1>Gemini · Gemelo</h1>
+          <p>Tu asistente personal minimalista</p>
         </div>
       </div>
 
       <div id="config-warning" class="alert-banner hidden">
-        Configura <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> en <code>app.js</code>.
+        Configura <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code> en <code>js/config.js</code>.
       </div>
 
       <form id="login-form" class="stack-form" method="post" action="javascript:void(0)">
@@ -64,165 +74,145 @@
     </div>
   </section>
 
-  <!-- SHELL FULL-SCREEN PARA IPHONE -->
+  <!-- SHELL PRINCIPAL MINIMALISTA -->
   <div id="app-shell" class="app-shell hidden">
+    <!-- TOPBAR LIMPIA (MÁXIMO 3 CONTROLES) -->
     <header class="topbar">
-      <div class="topbar-left">
-        <div class="topbar-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z" />
-          </svg>
-        </div>
-        <div>
-          <strong id="topbar-title">Gemini</strong>
-          <span id="user-email-label">Conectado</span>
+      <button id="drawer-open-btn" class="icon-ghost-btn" type="button" aria-label="Abrir menú">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M4 7h16M4 12h16M4 17h12" stroke-linecap="round" />
+        </svg>
+      </button>
+
+      <div class="topbar-center">
+        <strong id="topbar-title">Gemini</strong>
+        <div class="model-picker-wrap" id="model-picker-wrap">
+          <button id="model-picker-btn" class="model-pill-btn" type="button" aria-haspopup="true" aria-expanded="false">
+            <span id="model-picker-label">Auto</span>
+            <span class="caret">▾</span>
+          </button>
+          <div id="model-picker-menu" class="model-popover hidden" role="menu">
+            <button type="button" class="model-opt is-selected" data-model="auto">
+              <span>✨ <strong>Auto</strong></span>
+              <small>Rápido por defecto, Pro si hace falta</small>
+            </button>
+            <button type="button" class="model-opt" data-model="fast">
+              <span>⚡ <strong>Rápido</strong></span>
+              <small>Flash-Lite ultra veloz (&lt;1s)</small>
+            </button>
+            <button type="button" class="model-opt" data-model="pro">
+              <span>🧠 <strong>Pro</strong></span>
+              <small>Mayor razonamiento para análisis</small>
+            </button>
+          </div>
         </div>
       </div>
-      <div class="topbar-actions">
-        <button id="global-search-btn" class="icon-btn" type="button" title="Buscar en todo tu Gemelo" aria-label="Buscar">🔍</button>
-        <button id="shortcuts-btn" class="icon-btn" type="button" title="Atajos iOS y Piloto Automático" aria-label="Atajos iOS">⚡</button>
-        <button id="new-chat-btn" class="icon-btn" type="button" title="Nuevo chat">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-          </svg>
-        </button>
-        <button id="push-btn" class="pill-btn" type="button">Activar Push</button>
-        <button id="diag-btn" class="icon-btn" type="button" title="Estado y Diagnóstico" aria-label="Estado y Diagnóstico">⚙️</button>
-        <button id="logout-btn" class="icon-btn" type="button" title="Cerrar sesión" aria-label="Cerrar sesión">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-      </div>
+
+      <button id="topbar-primary-btn" class="icon-ghost-btn" type="button" title="Nuevo chat" aria-label="Acción principal">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
     </header>
 
     <button id="cloud-update-banner" class="cloud-banner hidden" type="button"></button>
 
     <main id="main-scroll" class="main-content">
-      <!-- PESTAÑA 1: GEMINI CHAT & VOZ + RESUMEN DIARIO -->
+      <!-- PESTAÑA 1: GEMINI CHAT -->
       <section id="tab-voice" class="tab-panel chat-panel">
-        <div class="daily-card" id="daily-card">
-          <div class="daily-head">
-            <div>
-              <span class="chip-k">Resumen de hoy</span>
-              <strong id="daily-date-label">Hoy</strong>
-            </div>
-            <div class="btn-group">
-              <button id="daily-gmail-btn" class="btn btn-secondary btn-sm" type="button" title="Escanear correos importantes en Gmail">📧 Gmail</button>
-              <button id="daily-briefing-btn" class="btn btn-secondary btn-sm" type="button">✨ Briefing</button>
-              <button id="daily-toggle-btn" class="icon-btn" type="button" aria-label="Mostrar u ocultar resumen">▾</button>
-            </div>
-          </div>
-
-          <div class="today-strip today-strip-4" id="today-strip">
-            <button type="button" class="summary-chip" data-jump="agenda">
-              <span class="chip-k">Hoy / Próx.</span>
-              <span class="chip-v" id="summary-next-event">Despejada</span>
-            </button>
-            <button type="button" class="summary-chip" data-jump="agenda-notes">
-              <span class="chip-k">Tareas</span>
-              <span class="chip-v" id="summary-notes-count">0 pendientes</span>
-            </button>
-            <button type="button" class="summary-chip" data-jump="agenda-habits">
-              <span class="chip-k">Hábitos hoy</span>
-              <span class="chip-v" id="summary-habits-count">0/0</span>
-            </button>
-            <button type="button" class="summary-chip" data-jump="running">
-              <span class="chip-k">Entreno / Salud</span>
-              <span class="chip-v" id="summary-next-run">Sin plan</span>
-            </button>
-          </div>
-
-          <div id="daily-details" class="daily-details">
-            <div id="daily-events-preview" class="daily-block"></div>
-            <div id="daily-habits-strip" class="habits-strip hidden"></div>
-            <div id="daily-notes-preview" class="daily-block"></div>
-            <form id="daily-quick-note-form" class="inline-quick-form">
-              <input id="daily-quick-note-input" type="text" placeholder="+ Añadir tarea rápida para hoy..." />
-              <button class="btn btn-secondary btn-sm" type="submit">Añadir</button>
-            </form>
-            <div id="daily-briefing-output" class="ai-reason-box hidden"></div>
-          </div>
-        </div>
-
         <div id="chat-thread" class="chat-thread" aria-live="polite">
           <div class="chat-welcome">
-            <h2 id="chat-greeting">Hola Miguel, ¿qué hacemos hoy?</h2>
-            <p>Respuestas concisas y acciones reales en Google Calendar, Notas, Chollos, Crypto o tu plan Sub 45.</p>
+            <div class="welcome-spark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="36" height="36">
+                <path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z" fill="url(#gem-grad)" />
+              </svg>
+            </div>
+            <h2 id="chat-greeting" class="gemini-gradient-text">Hola, Miguel</h2>
+            <p class="welcome-sub">¿En qué te ayudo hoy?</p>
             <div class="quick-prompts">
-              <button type="button" class="quick-chip" data-prompt="¿Qué tengo que hacer hoy y qué notas tengo pendientes?">¿Qué tengo hoy?</button>
-              <button type="button" class="quick-chip" data-prompt="Dime las pautas exactas de mi próximo entrenamiento para la San Silvestre.">Próximo entreno</button>
-              <button type="button" class="quick-chip" data-prompt="Agenda mañana a las 17:30 revisar el coche">Agendar mañana 17:30</button>
-              <button type="button" class="quick-chip" data-prompt="Avísame de chollos de zapatillas running por menos de 95 euros">Vigilar chollo</button>
+              <button type="button" class="quick-chip" data-prompt="Hazme un resumen corto de mi día hoy (agenda, tareas y entreno).">☀️ Resumen de mi día</button>
+              <button type="button" class="quick-chip" data-prompt="¿Qué me toca en mi próximo entreno Sub 45?">🏃 Próximo entreno</button>
+              <button type="button" class="quick-chip" data-prompt="Resumen Crypto X de hoy con lo que han dicho RealAlphaWhale y RoyalKane_X.">₿ Resumen Crypto X</button>
+              <button type="button" class="quick-chip" data-prompt="Agenda mañana a las 17:30 revisar el coche">📅 Agendar algo</button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- PESTAÑA 2: AGENDA, TAREAS, COMPRA, HÁBITOS Y MEMORIA -->
+      <!-- PESTAÑA 2: AGENDA INTUITIVA (3 SUB-VISTAS) -->
       <section id="tab-agenda" class="tab-panel hidden">
-        <div class="panel-header-row wrap-row">
-          <div class="segmented segmented-scroll" role="tablist" aria-label="Secciones de Agenda y Vida">
+        <div class="subtab-bar">
+          <div class="segmented" role="tablist" aria-label="Secciones de Agenda">
             <button type="button" class="seg-btn is-active" data-subtab="calendar">Calendario</button>
             <button type="button" class="seg-btn" data-subtab="notes">Tareas</button>
             <button type="button" class="seg-btn" data-subtab="shopping">Compra</button>
-            <button type="button" class="seg-btn" data-subtab="habits">Hábitos</button>
-            <button type="button" class="seg-btn" data-subtab="memory">Memoria</button>
           </div>
-          <div class="btn-group">
-            <button id="sync-cal-btn" class="btn btn-secondary btn-sm" type="button">↻ Sync</button>
-            <button id="add-agenda-fab" class="btn btn-primary btn-sm" type="button">+ Evento</button>
-            <button id="add-note-fab" class="btn btn-primary btn-sm hidden" type="button">+ Tarea</button>
-            <button id="add-habit-fab" class="btn btn-primary btn-sm hidden" type="button">+ Hábito</button>
-            <button id="add-memory-fab" class="btn btn-primary btn-sm hidden" type="button">+ Recuerdo</button>
-          </div>
+          <button id="sync-cal-btn" class="ghost-pill-btn" type="button" title="Sincronizar Google Calendar">↻ Sync</button>
         </div>
         <div id="cal-sync-status" class="sync-status-line hidden"></div>
 
+        <!-- SUBPANEL CALENDARIO: TIRA SEMANAL + MES EXPANDIBLE + TIMELINE UNIFICADO -->
         <div id="subpanel-calendar" class="subpanel">
-          <div class="cal-toolbar">
-            <div class="segmented" id="cal-view-switch" role="tablist" aria-label="Modo de calendario">
-              <button type="button" class="seg-btn is-active" data-calview="month">Mes</button>
-              <button type="button" class="seg-btn" data-calview="list">Lista</button>
-            </div>
-            <div class="cal-legend">
-              <span><i class="dot dot-blue"></i>Cita</span>
-              <span><i class="dot dot-green"></i>Entreno</span>
-              <span><i class="dot dot-amber"></i>Aviso</span>
-            </div>
-          </div>
-
-          <div id="cal-month-widget" class="cal-card">
-            <div class="cal-nav">
-              <button id="cal-prev-month" class="icon-btn" type="button" aria-label="Mes anterior">‹</button>
-              <div class="cal-nav-center">
-                <strong id="cal-month-title">Diciembre 2026</strong>
-                <button id="cal-today-btn" class="pill-btn cal-today-btn" type="button">Hoy</button>
+          <div class="cal-strip-card">
+            <div class="cal-strip-head">
+              <div class="cal-nav-left">
+                <button id="cal-prev-period" class="icon-soft-btn" type="button" aria-label="Anterior">‹</button>
+                <strong id="cal-period-title">Diciembre 2026</strong>
+                <button id="cal-next-period" class="icon-soft-btn" type="button" aria-label="Siguiente">›</button>
               </div>
-              <button id="cal-next-month" class="icon-btn" type="button" aria-label="Mes siguiente">›</button>
+              <div class="btn-group">
+                <button id="cal-today-btn" class="ghost-pill-btn" type="button">Hoy</button>
+                <button id="cal-toggle-month-btn" class="ghost-pill-btn" type="button" aria-expanded="false">Mes ▾</button>
+              </div>
             </div>
+
             <div class="cal-weekdays">
               <span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span>
             </div>
-            <div id="cal-grid" class="cal-grid"></div>
+            <div id="cal-week-strip" class="cal-week-strip"></div>
+            <div id="cal-month-grid" class="cal-grid hidden"></div>
           </div>
 
-          <div id="cal-selected-day-panel" class="cal-day-panel">
-            <div class="cal-day-head">
-              <strong id="cal-day-title">Hoy</strong>
-              <button id="cal-day-add-btn" class="btn btn-secondary btn-sm" type="button">+ Evento este día</button>
-            </div>
-            <div id="cal-day-items" class="list-stack"></div>
+          <div class="day-timeline-head">
+            <strong id="cal-day-title">Hoy</strong>
+            <button id="cal-day-add-btn" class="ghost-pill-btn" type="button">+ Añadir</button>
           </div>
-
-          <div id="agenda-list" class="list-stack hidden"></div>
+          <div id="cal-day-items" class="list-stack"></div>
         </div>
 
+        <!-- SUBPANEL TAREAS -->
         <div id="subpanel-notes" class="subpanel hidden">
-          <form id="notes-quick-form" class="inline-quick-form" style="margin-bottom:8px;">
-            <input id="notes-quick-input" type="text" placeholder="Añadir tarea o nota rápida..." />
-            <button class="btn btn-secondary btn-sm" type="submit">+</button>
-          </form>
+          <div id="habits-compact-strip" class="habits-compact-strip hidden"></div>
+
+          <div class="notes-top-row">
+            <form id="notes-quick-form" class="inline-quick-form">
+              <input id="notes-quick-input" type="text" placeholder="Nueva tarea rápida..." />
+              <button class="btn btn-primary btn-sm" type="submit">+</button>
+            </form>
+            <button id="focus-timer-toggle-btn" class="ghost-pill-btn" type="button" title="Modo Enfoque">⏱️</button>
+          </div>
+
+          <div id="focus-timer-bar" class="soft-card focus-card hidden">
+            <div class="focus-head">
+              <div>
+                <span class="micro-label">Enfoque</span>
+                <strong id="focus-timer-display" class="focus-clock">25:00</strong>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="filter-pill focus-preset is-active" data-mins="25">25m</button>
+                <button type="button" class="filter-pill focus-preset" data-mins="15">15m</button>
+                <button type="button" class="filter-pill focus-preset" data-mins="45">45m</button>
+              </div>
+            </div>
+            <div class="focus-controls">
+              <select id="focus-task-select" class="focus-select">
+                <option value="">Sesión libre</option>
+              </select>
+              <button id="focus-start-btn" class="btn btn-primary btn-sm" type="button">▶ Iniciar</button>
+              <button id="focus-reset-btn" class="ghost-pill-btn" type="button">↺</button>
+            </div>
+          </div>
+
           <div class="filter-row" id="notes-filters">
             <button type="button" class="filter-pill is-active" data-cat="all">Todas</button>
             <button type="button" class="filter-pill" data-cat="today">Hoy</button>
@@ -232,98 +222,113 @@
             <button type="button" class="filter-pill" data-cat="familia">Familia</button>
             <button type="button" class="filter-pill" data-cat="personal">Personal</button>
           </div>
+
           <div id="notes-list" class="list-stack"></div>
-          <div id="notes-done-section" class="hidden" style="margin-top:10px;">
-            <button id="toggle-done-notes-btn" class="btn btn-secondary btn-sm" type="button">Ver completadas (0)</button>
+          <div id="notes-done-section" class="hidden">
+            <button id="toggle-done-notes-btn" class="ghost-pill-btn" type="button">Ver completadas (0)</button>
             <div id="notes-done-list" class="list-stack hidden" style="margin-top:8px;"></div>
           </div>
         </div>
 
+        <!-- SUBPANEL COMPRA -->
         <div id="subpanel-shopping" class="subpanel hidden">
           <form id="shopping-quick-form" class="inline-quick-form">
             <input id="shopping-quick-input" type="text" placeholder="Añadir (ej. leche, huevos, avena)..." />
             <button class="btn btn-primary btn-sm" type="submit">+</button>
           </form>
-          <div class="panel-header-row" style="margin:6px 0;">
-            <span class="section-label" style="margin:0;">Lista de la compra</span>
-            <button id="shopping-clear-done-btn" class="btn btn-secondary btn-sm hidden" type="button">Limpiar comprados</button>
+          <div class="row-between">
+            <span class="micro-label">Lista de la compra</span>
+            <button id="shopping-clear-done-btn" class="ghost-pill-btn hidden" type="button">Limpiar comprados</button>
           </div>
           <div id="shopping-list" class="list-stack"></div>
-          <div id="shopping-done-list" class="list-stack" style="margin-top:6px;"></div>
-        </div>
-
-        <div id="subpanel-habits" class="subpanel hidden">
-          <div id="habits-list" class="list-stack"></div>
-        </div>
-
-        <div id="subpanel-memory" class="subpanel hidden">
-          <input id="memory-search-input" class="search-input-compact" type="search" placeholder="Filtrar memoria (tallas, matrícula, familia, pólizas...)" />
-          <div id="memory-list" class="list-stack"></div>
+          <div id="shopping-done-list" class="list-stack"></div>
         </div>
       </section>
 
-      <!-- PESTAÑA 3: RUNNING (SAN SILVESTRE SUB 45 + APPLE FITNESS + IA) -->
+      <!-- PESTAÑA 3: RUNNING (SIN ATAJOS iOS · TELEMETRÍA COMPLETA) -->
       <section id="tab-running" class="tab-panel hidden">
         <div class="race-banner">
           <div style="flex:1; min-width:0;">
             <strong>San Silvestre Vallecana · Sub 45:00</strong>
-            <span id="race-countdown-label">2 días/sem (Martes y Domingo) · 4:30–4:32/km</span>
+            <span id="race-countdown-label">2 días/sem · 4:30–4:32/km</span>
             <div class="progress-wrap">
               <div id="race-progress-bar" class="progress-fill" style="width:0%;"></div>
             </div>
-            <span id="race-progress-text" class="progress-meta">0/9 sesiones completadas</span>
+            <span id="race-progress-text" class="progress-meta">0/0 sesiones</span>
           </div>
-          <button id="strategy-modal-btn" class="btn btn-secondary btn-sm" type="button">Zonas y 10K</button>
+          <button id="strategy-modal-btn" class="ghost-pill-btn" type="button">Zonas</button>
         </div>
 
-        <div class="panel-header-row wrap-row">
-          <div class="btn-group">
-            <button id="apple-fitness-btn" class="btn btn-secondary btn-sm" type="button">Apple Fitness</button>
-            <button id="adapt-plan-btn" class="btn btn-secondary btn-sm" type="button">✨ Pautas / Adaptar</button>
-          </div>
-          <button id="add-run-fab" class="btn btn-primary btn-sm" type="button">+ Carrera</button>
+        <div class="action-strip">
+          <button id="sync-strava-btn" class="btn btn-primary btn-sm" type="button">↻ Strava</button>
+          <button id="sync-intervals-btn" class="ghost-pill-btn" type="button">⚡ Intervals</button>
+          <input id="run-screenshot-input" type="file" accept="image/*" class="hidden" />
+          <button id="run-screenshot-btn" class="ghost-pill-btn" type="button">📸 Captura</button>
+          <button id="adapt-plan-btn" class="ghost-pill-btn" type="button">✨ Adaptar IA</button>
         </div>
 
-        <div id="next-workout-guide" class="item-card is-highlight hidden"></div>
-        <div id="health-metrics-card" class="item-card hidden"></div>
+        <div id="next-workout-guide" class="soft-card is-accent hidden"></div>
+        <div id="running-analytics-card" class="soft-card hidden"></div>
+        <div id="health-metrics-card" class="soft-card hidden"></div>
 
-        <div class="section-label">Plan semanal (Martes y Domingo)</div>
+        <div class="section-label">Plan semanal</div>
         <div id="training-plan-list" class="list-stack"></div>
 
         <div class="section-label">Historial de carreras</div>
         <div id="running-activities-list" class="list-stack"></div>
       </section>
 
-      <!-- PESTAÑA 4: CHOLLOS (ESTILO CHOLLÓMETRO INTELIGENTE) -->
+      <!-- PESTAÑA 4: CHOLLOS (BÚSQUEDA 2 CAPAS ULTRA FIABLE) -->
       <section id="tab-prices" class="tab-panel hidden">
-        <form id="instant-deal-form" class="instant-deal-bar">
-          <input id="instant-deal-input" type="text" placeholder="¿Qué producto o categoría buscas? (ej. Garmin, OLED, zapatillas...)" />
+        <form id="instant-deal-form" class="search-pill-bar">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" class="search-bar-ico">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+          </svg>
+          <input id="instant-deal-input" type="text" placeholder="Buscar chollos (TV 65, Garmin, zapatillas...)" />
           <button id="instant-deal-btn" class="btn btn-primary btn-sm" type="submit">Buscar</button>
         </form>
 
-        <div class="panel-header-row wrap-row">
+        <div class="subtab-bar">
           <div class="segmented" id="deals-subtab-switch" role="tablist" aria-label="Vista de Chollos">
             <button type="button" class="seg-btn is-active" data-dealsub="explore">Explorar</button>
-            <button type="button" class="seg-btn" data-dealsub="alerts">Mis Alertas <span id="alerts-count-badge">0</span></button>
+            <button type="button" class="seg-btn" data-dealsub="alerts">Alertas <span id="alerts-count-badge">0</span></button>
           </div>
-          <button id="add-price-fab" class="btn btn-primary btn-sm" type="button">+ Alerta</button>
+          <button id="refresh-deals-now-btn" class="ghost-pill-btn" type="button">↻ Actualizar</button>
         </div>
+
+        <div id="deals-status-bar" class="sync-status-line">Radar multi-web · Listo</div>
 
         <div id="subpanel-deals-explore" class="subpanel">
           <div class="filter-row" id="deal-browse-pills">
             <button type="button" class="filter-pill is-active" data-browse-cat="todas">🔥 Top Hoy</button>
             <button type="button" class="filter-pill" data-browse-query="zapatillas running">👟 Zapatillas</button>
-            <button type="button" class="filter-pill" data-browse-query="Garmin reloj deportivo">⌚ Garmin</button>
-            <button type="button" class="filter-pill" data-browse-cat="electronica">💻 Electrónica</button>
+            <button type="button" class="filter-pill" data-browse-query="Garmin">⌚ Garmin</button>
+            <button type="button" class="filter-pill" data-browse-cat="electronica">💻 Tech</button>
             <button type="button" class="filter-pill" data-browse-cat="telefonia">📱 Móviles</button>
             <button type="button" class="filter-pill" data-browse-cat="videojuegos">🎮 Gaming</button>
             <button type="button" class="filter-pill" data-browse-cat="hogar">🏠 Hogar</button>
             <button type="button" class="filter-pill" data-browse-cat="viajes">✈️ Viajes</button>
           </div>
 
-          <div id="deal-market-card" class="market-card hidden">
-            <div class="market-card-head">
-              <span class="badge badge-accent">✨ Análisis IA Chollómetro</span>
+          <div class="deals-controls-row">
+            <div class="filter-row" id="deal-source-pills" style="flex:1;">
+              <button type="button" class="filter-pill is-active" data-source="all">Todas</button>
+              <button type="button" class="filter-pill" data-source="Chollómetro">Chollómetro</button>
+              <button type="button" class="filter-pill" data-source="tech">Tech</button>
+              <button type="button" class="filter-pill" data-source="saved">⭐ Guardados</button>
+            </div>
+            <select id="deal-sort-select" class="compact-select" aria-label="Ordenar chollos">
+              <option value="relevance">Relevancia</option>
+              <option value="price_asc">Precio ↑</option>
+              <option value="temp_desc">Temperatura</option>
+              <option value="recent">Recientes</option>
+            </select>
+          </div>
+
+          <div id="deal-market-card" class="soft-card is-accent hidden">
+            <div class="row-between">
+              <span class="micro-label">✨ Análisis de precio</span>
               <button id="deal-market-watch-btn" class="btn btn-primary btn-sm hidden" type="button">🔔 Vigilar</button>
             </div>
             <p id="deal-market-summary" class="market-summary-text"></p>
@@ -334,52 +339,103 @@
         </div>
 
         <div id="subpanel-deals-alerts" class="subpanel hidden">
-          <div class="panel-header-row" style="margin-bottom:8px;">
-            <span class="section-label" style="margin:0;">Productos y categorías vigiladas</span>
-            <button id="scan-deals-btn" class="btn btn-secondary btn-sm" type="button">🔥 Escanear alertas</button>
+          <div class="row-between">
+            <span class="micro-label">Productos vigilados</span>
+            <button id="scan-deals-btn" class="btn btn-primary btn-sm" type="button">🔥 Escanear ahora</button>
           </div>
           <div id="prices-list" class="list-stack"></div>
         </div>
       </section>
 
-      <!-- PESTAÑA 5: CRYPTO -->
+      <!-- PESTAÑA 5: RADAR CRYPTO X (TWITTER) -->
       <section id="tab-crypto" class="tab-panel hidden">
-        <div class="panel-header-row wrap-row">
-          <span class="section-label" style="margin:0;">Alertas y precios live</span>
-          <div class="btn-group">
-            <button id="refresh-crypto-btn" class="btn btn-secondary btn-sm" type="button">↻ Precios live</button>
-            <button id="add-crypto-fab" class="btn btn-primary btn-sm" type="button">+ Alerta</button>
+        <div class="subtab-bar">
+          <div class="segmented" id="crypto-subtab-switch" role="tablist" aria-label="Radar Crypto X">
+            <button type="button" class="seg-btn is-active" data-cryptosub="digest">Resumen Diario</button>
+            <button type="button" class="seg-btn" data-cryptosub="profiles">Perfiles (@)</button>
           </div>
+          <button id="refresh-crypto-x-btn" class="ghost-pill-btn" type="button">↻ Analizar hoy</button>
         </div>
-        <div id="crypto-list" class="list-stack"></div>
+
+        <div id="subpanel-crypto-digest" class="subpanel">
+          <div id="crypto-date-pills" class="filter-row"></div>
+          <div id="crypto-digest-container" class="list-stack"></div>
+        </div>
+
+        <div id="subpanel-crypto-profiles" class="subpanel hidden">
+          <form id="crypto-add-profile-form" class="soft-card stack-form">
+            <div class="field-row">
+              <div class="field" style="flex:1;">
+                <label for="crypto-handle-input">Perfil de X (@handle)</label>
+                <input id="crypto-handle-input" type="text" required placeholder="Ej. RealAlphaWhale" />
+              </div>
+              <div class="field" style="flex:0 0 130px;">
+                <label for="crypto-cat-input">Categoría</label>
+                <input id="crypto-cat-input" type="text" placeholder="Alpha, BTC..." value="Crypto" />
+              </div>
+            </div>
+            <div class="field-row" style="align-items:flex-end;">
+              <div class="field" style="flex:1;">
+                <label for="crypto-rss-input">RSS personalizado (opcional)</label>
+                <input id="crypto-rss-input" type="url" placeholder="https://rss.app/feeds/..." />
+              </div>
+              <button class="btn btn-primary btn-sm" type="submit">+ Seguir</button>
+            </div>
+          </form>
+          <div id="crypto-profiles-list" class="list-stack"></div>
+        </div>
       </section>
     </main>
 
-    <!-- COMPOSER FIJO PARA CHAT GEMINI Y VOZ RÁPIDA -->
+    <!-- COMPOSER FLOTANTE ESTILO GOOGLE GEMINI -->
     <div id="chat-composer" class="chat-composer">
       <div id="recording-pill" class="recording-pill hidden">
-        <span><span class="rec-dot"></span><span id="recording-timer">Dictando en vivo...</span></span>
+        <div class="rec-status-left">
+          <div class="rec-bars" id="rec-bars" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <span id="recording-timer">Escuchando 0:00</span>
+        </div>
         <div class="btn-group">
+          <button id="dictate-rec-btn" class="rec-alt-btn" type="button" title="Transcribir al cuadro de texto">A texto</button>
           <button id="send-rec-btn" class="rec-send" type="button">Enviar</button>
-          <button id="cancel-rec-btn" class="rec-cancel" type="button">Cancelar</button>
+          <button id="cancel-rec-btn" class="rec-cancel" type="button" aria-label="Cancelar grabación">✕</button>
         </div>
       </div>
+
+      <div id="chat-image-preview" class="chat-image-preview hidden">
+        <img id="chat-image-thumb" src="" alt="Vista previa adjunta" />
+        <span id="chat-image-label">Imagen adjunta</span>
+        <button id="chat-image-clear" class="icon-soft-btn" type="button" aria-label="Quitar imagen">✕</button>
+      </div>
+
       <form id="voice-form" class="composer-row">
-        <button id="mic-btn" class="mic-circle" type="button" aria-label="Grabar mensaje de voz">
+        <input id="chat-image-input" type="file" accept="image/*" class="hidden" />
+        <button id="attach-img-btn" class="composer-icon-btn" type="button" title="Adjuntar imagen" aria-label="Adjuntar imagen">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="9" y="2" width="6" height="12" rx="3" />
-            <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" stroke-linecap="round" />
+            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
           </svg>
         </button>
         <textarea
           id="voice-text"
           rows="1"
-          placeholder="Pregunta a Gemini o dicta algo..."
+          placeholder="Pregunta a Gemini..."
           enterkeyhint="send"
         ></textarea>
-        <button id="send-voice-btn" class="send-circle" type="submit" aria-label="Enviar">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M5 12h14M13 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+        <button id="mic-btn" class="composer-icon-btn" type="button" aria-label="Grabar nota de voz" title="Nota de voz">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="2" width="6" height="12" rx="3" />
+            <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="live-voice-btn" class="live-btn" type="button" aria-label="Gemini Live" title="Gemini Live (Voz manos libres)">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1">
+            <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="send-voice-btn" class="send-circle hidden" type="submit" aria-label="Enviar">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3">
+            <path d="M12 19V5M5 12l7-7 7 7" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
       </form>
@@ -388,33 +444,33 @@
     <!-- BARRA DE NAVEGACIÓN INFERIOR -->
     <nav class="tabbar" aria-label="Navegación principal">
       <button type="button" class="tab-btn is-active" data-tab="voice">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z" />
         </svg>
         <span>Gemini</span>
       </button>
       <button type="button" class="tab-btn" data-tab="agenda">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
           <rect x="3" y="4" width="18" height="18" rx="3" />
           <path d="M16 2v4M8 2v4M3 10h18" stroke-linecap="round" />
         </svg>
         <span>Agenda</span>
       </button>
       <button type="button" class="tab-btn" data-tab="running">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="M3 12h4l3-7 4 14 3-7h4" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
         <span>Running</span>
       </button>
       <button type="button" class="tab-btn" data-tab="prices">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4a1 1 0 0 1 1-1h9l7.6 7.6a2 2 0 0 1 0 2.8z" />
           <circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" />
         </svg>
         <span>Chollos</span>
       </button>
       <button type="button" class="tab-btn" data-tab="crypto">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="M4 17l5-5 4 4 7-8" stroke-linecap="round" stroke-linejoin="round" />
           <path d="M16 8h4v4" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
@@ -423,13 +479,93 @@
     </nav>
   </div>
 
-  <!-- BOTTOM SHEET / MODALES LIMPIOS -->
+  <!-- DRAWER LATERAL DESLIZABLE -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true">
+    <aside id="app-drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Menú lateral">
+      <div class="drawer-head">
+        <div class="drawer-brand">
+          <svg viewBox="0 0 24 24" width="20" height="20">
+            <path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z" fill="url(#gem-grad)" />
+          </svg>
+          <div>
+            <strong>Gemelo Digital</strong>
+            <span id="user-email-label" class="drawer-email">Conectado</span>
+          </div>
+        </div>
+        <button id="drawer-close-btn" class="icon-soft-btn" type="button" aria-label="Cerrar menú">✕</button>
+      </div>
+
+      <div class="drawer-body">
+        <button id="drawer-new-chat-btn" class="drawer-primary-btn" type="button">
+          <span>✏️</span>
+          <span>Nuevo chat</span>
+        </button>
+
+        <div class="drawer-section">
+          <div class="drawer-section-title">Conversaciones recientes</div>
+          <div id="drawer-conversations" class="drawer-conv-list"></div>
+        </div>
+
+        <div class="drawer-section">
+          <div class="drawer-section-title">Cerebro &amp; Rutina</div>
+          <button id="drawer-memory-btn" class="drawer-nav-item" type="button">🧠 Memoria del Gemelo</button>
+          <button id="drawer-habits-btn" class="drawer-nav-item" type="button">✅ Hábitos diarios</button>
+          <button id="drawer-search-btn" class="drawer-nav-item" type="button">🔍 Buscar en todo</button>
+          <button id="drawer-briefing-btn" class="drawer-nav-item" type="button">☀️ Briefing de hoy</button>
+        </div>
+
+        <div class="drawer-section">
+          <div class="drawer-section-title">Sincronizaciones</div>
+          <button id="drawer-sync-cal-btn" class="drawer-nav-item" type="button">📅 Google Calendar</button>
+          <button id="drawer-sync-gmail-btn" class="drawer-nav-item" type="button">📧 Escanear Gmail</button>
+          <button id="drawer-sync-strava-btn" class="drawer-nav-item" type="button">🏃 Sincronizar Strava / Salud</button>
+          <button id="drawer-sync-cryptox-btn" class="drawer-nav-item" type="button">₿ Analizar Crypto X hoy</button>
+        </div>
+
+        <div class="drawer-section">
+          <div class="drawer-section-title">Ajustes</div>
+          <button id="theme-toggle-btn" class="drawer-nav-item" type="button">🌙 Cambiar a tema oscuro</button>
+          <button id="push-btn" class="drawer-nav-item" type="button">🔔 Notificaciones Push</button>
+          <button id="diag-btn" class="drawer-nav-item" type="button">⚙️ Estado y Diagnóstico</button>
+          <button id="logout-btn" class="drawer-nav-item is-danger" type="button">↪ Cerrar sesión</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- OVERLAY FULL-SCREEN GEMINI LIVE -->
+  <div id="voice-live-overlay" class="live-overlay hidden" role="dialog" aria-modal="true" aria-label="Gemini Live">
+    <div class="live-topbar">
+      <div class="live-badge">
+        <span class="live-spark">✦</span>
+        <span>Gemini Live</span>
+      </div>
+      <button id="live-close-btn" class="live-icon-btn" type="button" aria-label="Cerrar Live">✕</button>
+    </div>
+
+    <div class="live-stage">
+      <div class="live-orb-wrap">
+        <div id="live-orb-ring" class="live-orb-ring"></div>
+        <div id="live-orb" class="live-orb"></div>
+      </div>
+      <div id="live-status-text" class="live-status">Toca o habla para empezar</div>
+      <div id="live-transcript-box" class="live-transcript hidden"></div>
+      <div id="live-reply-box" class="live-reply hidden"></div>
+    </div>
+
+    <div class="live-controls">
+      <button id="live-mute-btn" class="live-ctrl-btn" type="button" aria-label="Silenciar voz">🔊 Voz ON</button>
+      <button id="live-tap-send-btn" class="live-primary-btn" type="button">🎙️ Enviar ahora</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET / MODALES -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <div class="sheet" role="dialog" aria-modal="true">
       <div class="sheet-handle"></div>
       <div class="sheet-head">
         <h3 id="modal-title">Nuevo</h3>
-        <button id="modal-close" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+        <button id="modal-close" class="icon-soft-btn" type="button" aria-label="Cerrar">✕</button>
       </div>
       <div id="modal-body" class="sheet-body"></div>
     </div>
@@ -438,7 +574,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="./app.js"></script>
+  <script type="module" src="./js/main.js"></script>
 </body>
 </html>
-

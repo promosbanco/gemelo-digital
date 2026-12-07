@@ -1,8 +1,8 @@
-name: Job Alertas Crypto
+name: Job Radar Crypto X Diario
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "0 6,7 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  crypto-alerts:
+  crypto-x-digest:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repositorio
@@ -25,10 +25,12 @@ jobs:
       - name: Instalar dependencias
         run: pip install -r requirements.txt
 
-      - name: Ejecutar monitor de alertas crypto
+      - name: Ejecutar análisis diario de perfiles X Crypto
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
-        run: python -m jobs.crypto_alerts
+        run: python -m jobs.crypto_x_digest

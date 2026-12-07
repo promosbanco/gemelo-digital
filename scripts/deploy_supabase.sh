@@ -22,7 +22,7 @@ fi
 
 get_env_val() {
   local key="$1"
-  grep -E "^${key}=" .env | tail -n 1 | cut -d'=' -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  grep -E "^${key}=" .env 2>/dev/null | tail -n 1 | cut -d'=' -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true
 }
 
 echo "1/3 Comprobando sesión de Supabase CLI..."
@@ -32,8 +32,8 @@ fi
 
 echo "2/3 Configurando secretos de Edge Functions desde .env en ${PROJECT_REF}..."
 SECRETS_ARGS=()
-for KEY in GEMINI_API_KEY GOOGLE_CAL_WEBHOOK_URL GOOGLE_CAL_WEBHOOK_SECRET APPLE_HEALTH_SECRET; do
-  VAL="$(get_env_val "$KEY")"
+for KEY in GEMINI_API_KEY GOOGLE_CAL_WEBHOOK_URL GOOGLE_CAL_WEBHOOK_SECRET APPLE_HEALTH_SECRET STRAVA_CLIENT_ID STRAVA_CLIENT_SECRET STRAVA_REFRESH_TOKEN INTERVALS_API_KEY INTERVALS_ATHLETE_ID APIFY_API_TOKEN; do
+  VAL="$(get_env_val "$KEY" || true)"
   if [[ -n "$VAL" && "$VAL" != tu_* ]]; then
     SECRETS_ARGS+=("${KEY}=${VAL}")
   fi
