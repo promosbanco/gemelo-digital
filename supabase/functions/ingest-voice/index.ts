@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v6.0";
+const EDGE_VERSION = "v6.1";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -2807,6 +2807,185 @@ async function fetchTweetsFromApify(
   }
 }
 
+const CRYPTO_X_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseXRelativeOrShortDate(token: string, nowMs = Date.now()): string | null {
+  const clean = token.trim();
+  if (!clean) return null;
+  const rel = clean.match(/^(\d+)\s*([smhd])$/i);
+  if (rel) {
+    const val = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    const mult = unit === "s" ? 1000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000;
+    return new Date(nowMs - val * mult).toISOString();
+  }
+  const monthMatch = clean.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:,\s*(\d{4}))?$/i);
+  if (monthMatch) {
+    const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const mIdx = months.indexOf(monthMatch[1].toLowerCase());
+    const day = Number(monthMatch[2]);
+    let year = monthMatch[3] ? Number(monthMatch[3]) : new Date(nowMs).getUTCFullYear();
+    let ts = Date.UTC(year, mIdx, day, 12, 0, 0);
+    if (!monthMatch[3] && ts - nowMs > 2 * 86_400_000) {
+      year -= 1;
+      ts = Date.UTC(year, mIdx, day, 12, 0, 0);
+    }
+    return new Date(ts).toISOString();
+  }
+  return null;
+}
+
+function stablePostHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function cleanJinaTweetBlock(rawBlock: string, handle: string): string {
+  let s = rawBlock
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\(([^)]+)\)/g, (_m, label: string, url: string) => {
+      const l = String(label || "").trim();
+      if (!l || l === `https://${handle}` || url.includes(`/status/`) && /^(\d+[smhd]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2})/i.test(l)) {
+        return " ";
+      }
+      if (/^Image\b/i.test(l)) return " ";
+      return ` ${l} `;
+    });
+  s = s
+    .replace(/^\*+\s*/gm, "")
+    .replace(/\bPinned\b/gi, " ")
+    .replace(new RegExp(`@${handle}\\b`, "gi"), " ")
+    .replace(/\bShow more\b/gi, " ")
+    .replace(/(?:\s+\d+(?:[.,]\d+)?[KM]?){2,6}\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s.slice(0, 1600);
+}
+
+async function fetchJinaXStatusDetail(
+  handle: string,
+  tweetId: string,
+): Promise<{ content: string; postedAt: string | null } | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const res = await fetch(`https://r.jina.ai/https://x.com/${encodeURIComponent(handle)}/status/${encodeURIComponent(tweetId)}`, {
+      signal: ctrl.signal,
+      headers: { "User-Agent": "Mozilla/5.0 GemeloDigital/6.1" },
+    });
+    if (!res.ok) return null;
+    const md = await res.text();
+    const pubMatch = md.match(/Published Time:\s*([^\n\r]+)/i);
+    const postedAt = pubMatch && !Number.isNaN(Date.parse(pubMatch[1].trim()))
+      ? new Date(pubMatch[1].trim()).toISOString()
+      : null;
+    const bodyMatch = md.match(/on X:\s*"([\s\S]*?)"\s*(?:\/\s*X|\n|$)/i)
+      ?? md.match(/Markdown Content:\s*([\s\S]*?)(?:\n## Post\b|\n## Log in\b|$)/i);
+    let content = (bodyMatch ? bodyMatch[1] : md)
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, " $1 ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (content.length < 15) return null;
+    return { content: content.slice(0, 2200), postedAt };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTweetsFromJinaX(
+  profile: { id: string; handle: string },
+): Promise<CryptoXPostItem[]> {
+  const handle = profile.handle.replace(/^@/, "").trim();
+  const handleLower = handle.toLowerCase();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 14000);
+  let md = "";
+  try {
+    const res = await fetch(`https://r.jina.ai/https://x.com/${encodeURIComponent(handle)}`, {
+      signal: ctrl.signal,
+      headers: { "User-Agent": "Mozilla/5.0 GemeloDigital/6.1" },
+    });
+    if (!res.ok) return [];
+    md = await res.text();
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const postsMarker = md.search(/['’]s posts\b/i);
+  let slice = postsMarker >= 0 ? md.slice(postsMarker) : md;
+  const endMarker = slice.search(/\n(?:##\s+Log in or sign up for X|Don['’]t miss what['’]s happening)/i);
+  if (endMarker > 0) slice = slice.slice(0, endMarker);
+
+  const rawBlocks = slice
+    .split(/\n(?=\*\s{2,})/)
+    .map((b) => b.trim())
+    .filter((b) => b.startsWith("*"));
+
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - CRYPTO_X_MAX_AGE_MS;
+  const out: CryptoXPostItem[] = [];
+  let expandedCount = 0;
+
+  for (const block of rawBlocks.slice(0, 18)) {
+    const isPinned = /^\*\s+Pinned\b/i.test(block);
+    const statusMatch = block.match(/https?:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]+\/status\/(\d+)/i);
+    const tweetId = statusMatch ? statusMatch[1] : "";
+    const statusUrl = statusMatch ? statusMatch[0] : `https://x.com/${handle}`;
+
+    const timeLinkMatch = block.match(/\[(\d+\s*[smhd]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}(?:,\s*\d{4})?)\]\(https?:\/\/(?:x|twitter)\.com\/[^)]+\)/i);
+    let postedIso = timeLinkMatch ? parseXRelativeOrShortDate(timeLinkMatch[1], nowMs) : null;
+    if (!postedIso) {
+      const bareTimeMatch = block.match(/\b(\d+[smhd])\b/);
+      if (bareTimeMatch) postedIso = parseXRelativeOrShortDate(bareTimeMatch[1], nowMs);
+    }
+
+    if (postedIso && Date.parse(postedIso) < cutoffMs) {
+      continue;
+    }
+    if (isPinned && !postedIso) {
+      // Un-dated pinned posts on X are frequently months/years old; skip unless clearly dated <= 7d
+      continue;
+    }
+
+    let content = cleanJinaTweetBlock(block, handle);
+    const needsExpand = Boolean(tweetId) && (/\bShow more\b/i.test(block) || !postedIso) && expandedCount < 3;
+    if (needsExpand) {
+      expandedCount += 1;
+      const detail = await fetchJinaXStatusDetail(handle, tweetId);
+      if (detail) {
+        if (detail.postedAt) postedIso = detail.postedAt;
+        if (detail.content.length > content.length) content = detail.content;
+      }
+    }
+
+    if (postedIso && Date.parse(postedIso) < cutoffMs) continue;
+    if (!content || content.length < 25) continue;
+
+    const finalId = tweetId || `jina_${handleLower}_${stablePostHash(content.slice(0, 140))}`;
+    out.push({
+      profile_id: profile.id,
+      tweet_id: finalId,
+      handle: handleLower,
+      content,
+      posted_at: postedIso || new Date(nowMs).toISOString(),
+      url: statusUrl,
+      likes: 0,
+      retweets: 0,
+    });
+  }
+
+  return out;
+}
+
 async function fetchTweetsFromSyndication(
   profile: { id: string; handle: string },
 ): Promise<CryptoXPostItem[]> {
@@ -2829,6 +3008,7 @@ async function fetchTweetsFromSyndication(
       props?: { pageProps?: { timeline?: { entries?: Array<Record<string, unknown>> } } };
     };
     const entries = parsed?.props?.pageProps?.timeline?.entries ?? [];
+    const cutoffMs = Date.now() - CRYPTO_X_MAX_AGE_MS;
     const out: CryptoXPostItem[] = [];
     for (const entry of entries) {
       const contentObj = entry?.content as Record<string, unknown> | undefined;
@@ -2838,15 +3018,14 @@ async function fetchTweetsFromSyndication(
       const text = String(tweet.full_text || tweet.text || "").trim();
       if (!tweetId || !text) continue;
       const rawDate = String(tweet.created_at || "");
-      const postedIso = rawDate && !Number.isNaN(Date.parse(rawDate))
-        ? new Date(rawDate).toISOString()
-        : new Date().toISOString();
+      const parsedMs = rawDate ? Date.parse(rawDate) : Number.NaN;
+      if (Number.isNaN(parsedMs) || parsedMs < cutoffMs) continue;
       out.push({
         profile_id: profile.id,
         tweet_id: tweetId,
         handle: handle.toLowerCase(),
         content: text,
-        posted_at: postedIso,
+        posted_at: new Date(parsedMs).toISOString(),
         url: `https://x.com/${handle}/status/${tweetId}`,
         likes: Number(tweet.favorite_count || 0) || 0,
         retweets: Number(tweet.retweet_count || 0) || 0,
@@ -2949,15 +3128,47 @@ async function refreshCryptoXDigest(
   for (const prof of profiles) {
     const h = prof.handle.replace(/^@/, "").toLowerCase();
     if (coveredHandles.has(h)) continue;
-    let profPosts = await fetchTweetsFromCustomRss(prof);
-    if (profPosts.length > 0) {
+    const seenIds = new Set<string>();
+    const profPosts: CryptoXPostItem[] = [];
+
+    const rssPosts = await fetchTweetsFromCustomRss(prof);
+    if (rssPosts.length > 0) {
       providersUsed.add("rss");
-    } else {
-      profPosts = await fetchTweetsFromSyndication(prof);
-      if (profPosts.length > 0) providersUsed.add("x_syndication");
+      for (const p of rssPosts) {
+        if (!seenIds.has(p.tweet_id)) {
+          seenIds.add(p.tweet_id);
+          profPosts.push(p);
+        }
+      }
     }
+
     if (profPosts.length === 0) {
-      warnings.push(`@${prof.display_name || prof.handle}: sin tweets públicos recientes sin APIFY_API_TOKEN.`);
+      const jinaPosts = await fetchTweetsFromJinaX(prof);
+      if (jinaPosts.length > 0) {
+        providersUsed.add("jina_x");
+        for (const p of jinaPosts) {
+          if (!seenIds.has(p.tweet_id)) {
+            seenIds.add(p.tweet_id);
+            profPosts.push(p);
+          }
+        }
+      }
+      const synPosts = await fetchTweetsFromSyndication(prof);
+      if (synPosts.length > 0) {
+        providersUsed.add("x_syndication");
+        for (const p of synPosts) {
+          const normPrefix = p.content.slice(0, 60).toLowerCase();
+          const alreadyHasText = profPosts.some((x) => x.content.slice(0, 60).toLowerCase() === normPrefix);
+          if (!seenIds.has(p.tweet_id) && !alreadyHasText) {
+            seenIds.add(p.tweet_id);
+            profPosts.push(p);
+          }
+        }
+      }
+    }
+
+    if (profPosts.length === 0) {
+      warnings.push(`@${prof.display_name || prof.handle}: sin publicaciones recientes en los últimos 7 días.`);
     } else {
       fetchedPosts.push(...profPosts);
     }
@@ -2974,13 +3185,13 @@ async function refreshCryptoXDigest(
     await supabase.from("crypto_x_profiles").update({ last_fetched_at: nowIso }).eq("id", prof.id);
   }
 
-  const since72h = new Date(Date.now() - 72 * 3600 * 1000).toISOString();
+  const since7d = new Date(Date.now() - CRYPTO_X_MAX_AGE_MS).toISOString();
   const activeHandles = profiles.map((p) => p.handle.toLowerCase());
   const { data: recentDbPosts } = await supabase
     .from("crypto_x_posts")
     .select("handle, content, posted_at, url, likes, retweets")
     .in("handle", activeHandles)
-    .gte("posted_at", since72h)
+    .gte("posted_at", since7d)
     .order("posted_at", { ascending: false })
     .limit(45);
 
@@ -2999,10 +3210,10 @@ async function refreshCryptoXDigest(
     const emptyDigest = {
       digest_date: todayDate,
       market_sentiment: "neutral",
-      headline: "Sin tweets recientes disponibles para analizar hoy",
+      headline: "Sin publicaciones recientes de mercado en los perfiles seguidos",
       bullets: [
-        "No se pudieron obtener posts recientes desde X Syndication para los perfiles activos.",
-        "Configura APIFY_API_TOKEN (tier gratuito $5/mes) o un RSS personalizado en Perfiles (@) para lectura garantizada.",
+        "No se han encontrado posts recientes (últimos 7 días) con análisis de mercado.",
+        "Puedes añadir un feed RSS personalizado o configurar APIFY_API_TOKEN como respaldo adicional.",
       ],
       predictions: [],
       by_profile: profiles.map((p) => ({
@@ -3028,11 +3239,11 @@ async function refreshCryptoXDigest(
     type: "OBJECT",
     properties: {
       market_sentiment: { type: "STRING", enum: ["alcista", "bajista", "mixto", "neutral"] },
-      headline: { type: "STRING", description: "Titular corto en español (máx 90 caracteres)." },
+      headline: { type: "STRING", description: "Titular breve en español resumiendo la tesis combinada sobre BTC, ETH y Alts (máx 95 caracteres)." },
       bullets: {
         type: "ARRAY",
         items: { type: "STRING" },
-        description: "5 a 7 bullets claros y accionables en español resumiendo lo más relevante comentado hoy.",
+        description: "4 a 6 bullets combinados entre ambos perfiles en español, priorizando análisis técnico/macro y predicciones concretas sobre BTC, ETH y Altcoins (cita @handle en cada bullet).",
       },
       predictions: {
         type: "ARRAY",
@@ -3074,9 +3285,10 @@ async function refreshCryptoXDigest(
   }>({
     geminiApiKey,
     systemPrompt: [
-      `Hoy es ${todayDate}. Eres un analista crypto senior que resume en español los tweets de cuentas clave de X.`,
-      "Resume en bullets claros lo comentado, extrae predicciones concretas con niveles/tickers/sesgo y cita siempre el @handle y la URL real del tweet.",
-      "No inventes datos ni URLs.",
+      `Hoy es ${todayDate}. Eres un analista crypto senior que sintetiza en español las publicaciones recientes de X de cuentas seleccionadas.`,
+      "Genera un resumen diario combinado entre los perfiles disponibles (por ejemplo @RealAlphaWhale y @RoyalKane_X) con 4 a 6 bullets de máximo valor,",
+      "priorizando análisis del mercado crypto, niveles clave de precio, liquidez, rotación y predicciones concretas sobre BTC, ETH y Altcoins.",
+      "Cita siempre @handle en cada bullet, ignora posts personales, autopromoción, sorteos o ruido sin contenido de mercado, y no inventes datos ni URLs.",
     ].join(" "),
     contents: [{ role: "user", parts: [{ text: JSON.stringify(postsForAi) }] }],
     schema: digestSchema,

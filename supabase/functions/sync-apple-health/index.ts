@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v4.0";
+const EDGE_VERSION = "v4.1";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -295,10 +295,10 @@ async function adaptTrainingPlanWithGemini(
     supabase
       .from("training_plan")
       .select("id, planned_date, session_type, description, target_distance_km, target_pace, status")
-      .gte("planned_date", todayStr)
+      .or(`planned_date.gte.${todayStr},status.in.(planned,adapted)`)
       .in("status", ["planned", "adapted"])
       .order("planned_date", { ascending: true })
-      .limit(9),
+      .limit(12),
     supabase
       .from("health_daily_metrics")
       .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg, active_kcal")
@@ -854,19 +854,65 @@ function downsampleStreams(
   };
 }
 
+async function getIntegrationConfig(
+  supabase: SupabaseClient,
+  provider: "strava" | "intervals",
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (provider === "strava") {
+    const cid = Deno.env.get("STRAVA_CLIENT_ID")?.trim();
+    const csec = Deno.env.get("STRAVA_CLIENT_SECRET")?.trim();
+    const rtok = Deno.env.get("STRAVA_REFRESH_TOKEN")?.trim();
+    if (cid && !cid.startsWith("tu_")) out.client_id = cid;
+    if (csec && !csec.startsWith("tu_")) out.client_secret = csec;
+    if (rtok && !rtok.startsWith("tu_")) out.refresh_token = rtok;
+  } else {
+    const key = Deno.env.get("INTERVALS_API_KEY")?.trim();
+    const aid = Deno.env.get("INTERVALS_ATHLETE_ID")?.trim();
+    if (key) out.api_key = key;
+    if (aid) out.athlete_id = aid;
+  }
+  try {
+    const { data } = await supabase
+      .from("app_integrations")
+      .select("config")
+      .eq("provider", provider)
+      .maybeSingle();
+    const cfg = (data?.config && typeof data.config === "object") ? (data.config as Record<string, unknown>) : {};
+    for (const [k, v] of Object.entries(cfg)) {
+      if (typeof v === "string" && v.trim()) out[k] = v.trim();
+    }
+  } catch {
+    // Ignore if app_integrations table doesn't exist yet
+  }
+  return out;
+}
+
+async function saveIntegrationConfig(
+  supabase: SupabaseClient,
+  provider: "strava" | "intervals",
+  config: Record<string, string>,
+): Promise<void> {
+  const { error } = await supabase
+    .from("app_integrations")
+    .upsert({ provider, config }, { onConflict: "provider" });
+  if (error) throw error;
+}
+
 async function syncStravaRuns(
   supabase: SupabaseClient,
   geminiApiKey: string,
   resyncRecent = false,
 ): Promise<Record<string, unknown>> {
-  const clientId = Deno.env.get("STRAVA_CLIENT_ID")?.trim();
-  const clientSecret = Deno.env.get("STRAVA_CLIENT_SECRET")?.trim();
-  const refreshToken = Deno.env.get("STRAVA_REFRESH_TOKEN")?.trim();
+  const cfg = await getIntegrationConfig(supabase, "strava");
+  const clientId = cfg.client_id || "";
+  const clientSecret = cfg.client_secret || "";
+  const refreshToken = cfg.refresh_token || "";
   if (!clientId || !clientSecret || !refreshToken) {
     return {
       ok: false,
       needs_strava_config: true,
-      error: "Faltan credenciales de Strava en los secretos de Supabase. Ejecuta `bash scripts/deploy_supabase.sh`.",
+      error: "Conecta tu cuenta de Strava para importar carreras de Apple Watch/Salud automáticamente.",
     };
   }
 
@@ -1013,13 +1059,14 @@ async function syncStravaRuns(
 }
 
 async function syncIntervalsRuns(supabase: SupabaseClient, geminiApiKey: string): Promise<Record<string, unknown>> {
-  const apiKey = Deno.env.get("INTERVALS_API_KEY")?.trim();
-  const athleteId = Deno.env.get("INTERVALS_ATHLETE_ID")?.trim() || "0";
+  const cfg = await getIntegrationConfig(supabase, "intervals");
+  const apiKey = cfg.api_key || "";
+  const athleteId = cfg.athlete_id || "0";
   if (!apiKey) {
     return {
       ok: false,
       needs_intervals_config: true,
-      error: "Falta INTERVALS_API_KEY en Supabase Secrets. Conecta Intervals.icu Companion en tu iPhone (gratis) y añade tu API Key.",
+      error: "Falta tu API Key de Intervals.icu. Pégala para sincronizar carreras y salud.",
     };
   }
 
@@ -1196,6 +1243,110 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
   }
 
+  if (body.mode === "list_runs") {
+    try {
+      const { todayStr } = getMadridTodayAndDaysToRace();
+      const [allPlanRes, planRes, actRes, healthRes, stravaCfg, intervalsCfg] = await Promise.all([
+        supabase.from("training_plan").select("id, status"),
+        supabase
+          .from("training_plan")
+          .select("*")
+          .or(`planned_date.gte.${todayStr},status.in.(planned,adapted)`)
+          .order("planned_date", { ascending: true })
+          .limit(20),
+        supabase
+          .from("running_activities")
+          .select("*")
+          .order("activity_date", { ascending: false })
+          .limit(25),
+        supabase
+          .from("health_daily_metrics")
+          .select("*")
+          .order("metric_date", { ascending: false })
+          .limit(1),
+        getIntegrationConfig(supabase, "strava"),
+        getIntegrationConfig(supabase, "intervals"),
+      ]);
+      const allPlans = allPlanRes.data ?? [];
+      return jsonResponse({
+        ok: true,
+        today: todayStr,
+        plans: planRes.data ?? [],
+        all_plan_counts: {
+          total: allPlans.length,
+          completed: allPlans.filter((p) => p.status === "completed").length,
+        },
+        activities: actRes.data ?? [],
+        health: healthRes.error ? null : (healthRes.data?.[0] ?? null),
+        integrations: {
+          strava_connected: Boolean(stravaCfg.client_id && stravaCfg.client_secret && stravaCfg.refresh_token),
+          intervals_connected: Boolean(intervalsCfg.api_key),
+        },
+      });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (body.mode === "save_integration") {
+    try {
+      const provider = body.provider === "strava" || body.provider === "intervals" ? body.provider : null;
+      if (!provider) return jsonResponse({ ok: false, error: "Proveedor inválido." }, 400);
+      const rawCfg = (body.config && typeof body.config === "object") ? (body.config as Record<string, unknown>) : {};
+      const cleanCfg: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawCfg)) {
+        if (typeof v === "string" && v.trim()) cleanCfg[k] = v.trim();
+      }
+      if (provider === "intervals" && !cleanCfg.api_key) {
+        return jsonResponse({ ok: false, error: "Falta api_key de Intervals.icu." }, 400);
+      }
+      if (provider === "strava" && (!cleanCfg.client_id || !cleanCfg.client_secret || !cleanCfg.refresh_token)) {
+        return jsonResponse({ ok: false, error: "Faltan client_id, client_secret o refresh_token de Strava." }, 400);
+      }
+      await saveIntegrationConfig(supabase, provider, cleanCfg);
+      const syncOut = provider === "intervals"
+        ? await syncIntervalsRuns(supabase, geminiApiKey)
+        : await syncStravaRuns(supabase, geminiApiKey, true);
+      return jsonResponse({ ok: true, saved: provider, ...syncOut });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
+  if (body.mode === "strava_exchange_code") {
+    try {
+      const clientId = typeof body.client_id === "string" ? body.client_id.trim() : "";
+      const clientSecret = typeof body.client_secret === "string" ? body.client_secret.trim() : "";
+      const code = typeof body.code === "string" ? body.code.trim() : "";
+      if (!clientId || !clientSecret || !code) {
+        return jsonResponse({ ok: false, error: "Faltan client_id, client_secret o code de Strava." }, 400);
+      }
+      const tokenRes = await fetch("https://www.strava.com/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          grant_type: "authorization_code",
+        }),
+      });
+      const tokenData = (await tokenRes.json()) as { refresh_token?: string; message?: string };
+      if (!tokenRes.ok || !tokenData.refresh_token) {
+        return jsonResponse({ ok: false, error: tokenData.message || `Strava OAuth error HTTP ${tokenRes.status}` }, 400);
+      }
+      await saveIntegrationConfig(supabase, "strava", {
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: tokenData.refresh_token,
+      });
+      const syncOut = await syncStravaRuns(supabase, geminiApiKey, true);
+      return jsonResponse({ ok: true, saved: "strava", ...syncOut });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
   if (body.mode === "sync_strava") {
     try {
       const stravaOut = await syncStravaRuns(supabase, geminiApiKey, Boolean(body.resync_recent));
@@ -1335,7 +1486,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const hasDailyMetricKeys = ["steps", "sleep_hours", "resting_hr", "hrv_ms", "weight_kg", "active_kcal"]
     .some((k) => body[k] !== undefined && body[k] !== null && String(body[k]).trim() !== "");
 
-  if (body.mode === "daily_metrics" || (hasDailyMetricKeys && !hasWorkoutPayload)) {
+  if (body.mode !== "save_run" && (body.mode === "daily_metrics" || (hasDailyMetricKeys && !hasWorkoutPayload))) {
     try {
       const { todayStr } = getMadridTodayAndDaysToRace();
       const rawMetricDate = typeof body.metric_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.metric_date.trim())
@@ -1430,13 +1581,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const out = await saveRunningWorkoutAndAdapt({
       supabase,
       geminiApiKey,
-      name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Entreno Apple Fitness",
+      name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Entreno Running",
       activityDateIso: rawDate,
       distanceKm,
       movingTimeSec: parsedPace && parsedPace > 0 ? Math.round(parsedPace * distanceKm) : movingTimeSec,
       avgHr: parseSpanishNum(body.avg_hr),
       maxHr: parseSpanishNum(body.max_hr),
       elevationGain: parseSpanishNum(body.elevation_gain),
+      avgWatts: parseSpanishNum(body.avg_watts),
+      weightedAvgWatts: parseSpanishNum(body.weighted_avg_watts),
+      maxWatts: parseSpanishNum(body.max_watts),
+      avgCadence: parseSpanishNum(body.avg_cadence),
+      elevHigh: parseSpanishNum(body.elev_high),
+      elevLow: parseSpanishNum(body.elev_low),
+      calories: parseSpanishNum(body.calories),
+      splitsJson: Array.isArray(body.splits_json) ? body.splits_json : undefined,
+      streamsJson: body.streams_json && typeof body.streams_json === "object" ? body.streams_json : undefined,
+      deviceName: typeof body.device_name === "string" ? body.device_name.trim() : null,
       rpeNotes: typeof body.rpe_notes === "string" && body.rpe_notes.trim() ? body.rpe_notes.trim() : null,
       source,
       externalId,

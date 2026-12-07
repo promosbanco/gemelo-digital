@@ -402,6 +402,20 @@ create trigger trg_crypto_daily_digests_updated_at
   before update on public.crypto_daily_digests
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 15. app_integrations: Credenciales de conectores (Strava / Intervals.icu)
+-- -----------------------------------------------------------------------------
+create table if not exists public.app_integrations (
+  provider text primary key,
+  config jsonb not null default '{}'::jsonb,
+  updated_at timestamptz default now()
+);
+
+drop trigger if exists trg_app_integrations_updated_at on public.app_integrations;
+create trigger trg_app_integrations_updated_at
+  before update on public.app_integrations
+  for each row execute function public.set_updated_at();
+
 -- =============================================================================
 -- ROW LEVEL SECURITY (RLS)
 -- =============================================================================
@@ -425,6 +439,7 @@ alter table public.gmail_processed enable row level security;
 alter table public.crypto_x_profiles enable row level security;
 alter table public.crypto_x_posts enable row level security;
 alter table public.crypto_daily_digests enable row level security;
+alter table public.app_integrations enable row level security;
 
 -- published_catalog: lectura pública de activas; escritura solo autenticado
 drop policy if exists "published_catalog_public_select" on public.published_catalog;
@@ -560,6 +575,10 @@ create policy "crypto_x_posts_auth_all"
 drop policy if exists "crypto_daily_digests_auth_all" on public.crypto_daily_digests;
 create policy "crypto_daily_digests_auth_all"
   on public.crypto_daily_digests for all to authenticated using (true) with check (true);
+
+drop policy if exists "app_integrations_auth_all" on public.app_integrations;
+create policy "app_integrations_auth_all"
+  on public.app_integrations for all to authenticated using (true) with check (true);
 
 -- Permisos explícitos de esquema y tablas para roles PostgREST (anon, authenticated, service_role)
 grant usage on schema public to anon, authenticated, service_role;

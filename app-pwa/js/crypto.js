@@ -59,13 +59,18 @@ function renderCryptoDigestView() {
   const byProfile = Array.isArray(digest.by_profile) ? digest.by_profile : [];
 
   const bulletsHtml = bullets.length > 0
-    ? `<ul class="digest-bullets">${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>`
+    ? `<ul class="digest-bullets">${bullets
+        .map((b) => {
+          const formatted = escapeHtml(b).replace(/(^|\s)(@[A-Za-z0-9_]+)/g, '$1<strong>$2</strong>');
+          return `<li>${formatted}</li>`;
+        })
+        .join("")}</ul>`
     : '<div class="item-meta">Sin bullets generados.</div>';
 
   const predictionsHtml = predictions.length > 0
     ? `
       <div class="soft-card">
-        <div class="micro-label" style="margin-bottom:8px;">Predicciones y niveles detectados</div>
+        <div class="micro-label" style="margin-bottom:8px;">Predicciones y niveles BTC · ETH · Alts</div>
         <div class="prediction-grid">
           ${predictions
             .map((p) => {
@@ -122,7 +127,8 @@ function renderCryptoDigestView() {
         <span class="badge ${sent.cls}">${sent.label}</span>
         <span class="micro-label">${digest.posts_analyzed || 0} posts analizados</span>
       </div>
-      <h3 class="item-title" style="font-size:17px; margin-top:10px;">${escapeHtml(digest.headline)}</h3>
+      <div class="micro-label" style="margin-top:10px;">Resumen del mercado hoy · BTC · ETH · Alts</div>
+      <h3 class="item-title" style="font-size:17px; margin-top:4px;">${escapeHtml(digest.headline)}</h3>
       ${bulletsHtml}
       <div style="margin-top:12px;">
         <button id="ask-gemini-crypto-btn" class="btn btn-primary btn-sm" type="button">✨ Preguntar a Gemini sobre hoy</button>
@@ -134,7 +140,7 @@ function renderCryptoDigestView() {
 
   document.getElementById("ask-gemini-crypto-btn")?.addEventListener("click", () => {
     sendToGemini({
-      text: `Profundiza en el resumen Crypto X del ${digest.digest_date} ("${digest.headline}"). ¿Qué niveles clave o riesgos destacan hoy?`
+      text: `Profundiza en el resumen Crypto X del ${digest.digest_date} ("${digest.headline}"). ¿Qué niveles clave o riesgos destacan hoy en BTC, ETH y altcoins?`
     });
   });
 }

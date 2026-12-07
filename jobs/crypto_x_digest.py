@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import logging
@@ -19,8 +20,13 @@ from jobs.send_push import send_push_notification
 logger = logging.getLogger("jobs.crypto_x_digest")
 
 MADRID_TZ = ZoneInfo("Europe/Madrid")
+CRYPTO_X_MAX_AGE = timedelta(days=7)
 NEXT_DATA_RE = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S | re.I)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+MONTH_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 
 DEFAULT_PROFILES = [
     {"handle": "realalphawhale", "display_name": "RealAlphaWhale", "category": "Whales & Alpha", "active": True},
@@ -36,12 +42,12 @@ DIGEST_SCHEMA: dict[str, Any] = {
         },
         "headline": {
             "type": "STRING",
-            "description": "Titular corto en español (máximo 90 caracteres).",
+            "description": "Titular breve en español resumiendo la tesis combinada sobre BTC, ETH y Alts (máx 95 caracteres).",
         },
         "bullets": {
             "type": "ARRAY",
             "items": {"type": "STRING"},
-            "description": "5 a 7 bullets claros y accionables resumiendo lo comentado hoy.",
+            "description": "4 a 6 bullets combinados entre ambos perfiles en español, priorizando análisis y predicciones sobre BTC, ETH y Altcoins (cita @handle).",
         },
         "predictions": {
             "type": "ARRAY",
@@ -75,21 +81,211 @@ DIGEST_SCHEMA: dict[str, Any] = {
 }
 
 
-def _parse_iso_dt(raw: str | None) -> str:
+def _parse_iso_or_none(raw: str | None) -> datetime | None:
     if not raw:
-        return datetime.now(timezone.utc).isoformat()
+        return None
     try:
         dt = parsedate_to_datetime(raw)
-        return dt.astimezone(timezone.utc).isoformat()
+        return dt.astimezone(timezone.utc)
     except Exception:
         pass
     try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc).isoformat()
+        return dt.astimezone(timezone.utc)
     except Exception:
-        return datetime.now(timezone.utc).isoformat()
+        return None
+
+
+def _parse_iso_dt(raw: str | None) -> str:
+    dt = _parse_iso_or_none(raw)
+    return (dt or datetime.now(timezone.utc)).isoformat()
+
+
+def _parse_x_relative_or_short_date(token: str, now_dt: datetime) -> datetime | None:
+    clean = token.strip()
+    if not clean:
+        return None
+    rel = re.match(r"^(\d+)\s*([smhd])$", clean, re.I)
+    if rel:
+        val = int(rel.group(1))
+        unit = rel.group(2).lower()
+        delta_map = {
+            "s": timedelta(seconds=val),
+            "m": timedelta(minutes=val),
+            "h": timedelta(hours=val),
+            "d": timedelta(days=val),
+        }
+        return now_dt - delta_map[unit]
+    m = re.match(
+        r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:,\s*(\d{4}))?$",
+        clean,
+        re.I,
+    )
+    if m:
+        month_num = MONTH_MAP[m.group(1).lower()]
+        day_num = int(m.group(2))
+        year_num = int(m.group(3)) if m.group(3) else now_dt.year
+        dt = datetime(year_num, month_num, day_num, 12, 0, tzinfo=timezone.utc)
+        if not m.group(3) and dt - now_dt > timedelta(days=2):
+            dt = dt.replace(year=year_num - 1)
+        return dt
+    return None
+
+
+def _clean_jina_tweet_block(raw_block: str, handle: str) -> str:
+    txt = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", raw_block)
+
+    def _repl_link(m: re.Match[str]) -> str:
+        label = (m.group(1) or "").strip()
+        url = m.group(2) or ""
+        if not label or re.match(r"^Image\b", label, re.I):
+            return " "
+        if "/status/" in url and re.match(
+            r"^(\d+[smhd]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2})",
+            label,
+            re.I,
+        ):
+            return " "
+        return f" {label} "
+
+    txt = re.sub(r"\[([^\]]*)\]\(([^)]+)\)", _repl_link, txt)
+    txt = re.sub(r"^\*+\s*", "", txt, flags=re.M)
+    txt = re.sub(r"\bPinned\b", " ", txt, flags=re.I)
+    txt = re.sub(rf"@{re.escape(handle)}\b", " ", txt, flags=re.I)
+    txt = re.sub(r"\bShow more\b", " ", txt, flags=re.I)
+    txt = re.sub(r"(?:\s+\d+(?:[.,]\d+)?[KM]?){2,6}\s*$", "", txt, flags=re.I)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:1600]
+
+
+def _fetch_jina_x_status_detail(client: httpx.Client, handle: str, tweet_id: str) -> tuple[str | None, str | None]:
+    url = f"https://r.jina.ai/https://x.com/{handle}/status/{tweet_id}"
+    try:
+        resp = http_request_with_retry(
+            client,
+            "GET",
+            url,
+            headers={"User-Agent": "Mozilla/5.0 GemeloDigital/6.1"},
+            follow_redirects=True,
+            retries=1,
+        )
+        if resp.status_code != 200:
+            return None, None
+        md = resp.text
+        pub_m = re.search(r"Published Time:\s*([^\n\r]+)", md, re.I)
+        pub_iso = _parse_iso_dt(pub_m.group(1).strip()) if pub_m else None
+        body_m = re.search(r'on X:\s*"([\s\S]*?)"\s*(?:/\s*X|\n|$)', md, re.I) or re.search(
+            r"Markdown Content:\s*([\s\S]*?)(?:\n## Post\b|\n## Log in\b|$)", md, re.I
+        )
+        body = body_m.group(1) if body_m else md
+        body = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", body)
+        body = re.sub(r"\[([^\]]*)\]\([^)]+\)", r" \1 ", body)
+        body = re.sub(r"\s+", " ", body).strip()
+        if len(body) < 15:
+            return None, pub_iso
+        return body[:2200], pub_iso
+    except Exception as exc:
+        logger.debug("Jina status fallo %s/%s: %s", handle, tweet_id, exc)
+        return None, None
+
+
+def fetch_tweets_jina_x(
+    client: httpx.Client,
+    profile: dict[str, Any],
+) -> list[dict[str, Any]]:
+    handle = str(profile.get("handle") or "").lstrip("@").strip()
+    if not handle:
+        return []
+    handle_lower = handle.lower()
+    url = f"https://r.jina.ai/https://x.com/{handle}"
+    try:
+        resp = http_request_with_retry(
+            client,
+            "GET",
+            url,
+            headers={"User-Agent": "Mozilla/5.0 GemeloDigital/6.1"},
+            follow_redirects=True,
+            retries=2,
+        )
+        if resp.status_code != 200:
+            logger.debug("Jina X HTTP %s para @%s", resp.status_code, handle)
+            return []
+        md = resp.text
+    except Exception as exc:
+        logger.debug("Jina X fallo para @%s: %s", handle, exc)
+        return []
+
+    marker = re.search(r"['’]s posts\b", md, re.I)
+    sliced = md[marker.start():] if marker else md
+    end_m = re.search(r"\n(?:##\s+Log in or sign up for X|Don['’]t miss what['’]s happening)", sliced, re.I)
+    if end_m:
+        sliced = sliced[:end_m.start()]
+
+    blocks = [b.strip() for b in re.split(r"\n(?=\*\s{2,})", sliced) if b.strip().startswith("*")]
+    now_dt = datetime.now(timezone.utc)
+    cutoff_dt = now_dt - CRYPTO_X_MAX_AGE
+    posts: list[dict[str, Any]] = []
+    expanded_count = 0
+
+    for block in blocks[:18]:
+        is_pinned = bool(re.match(r"^\*\s+Pinned\b", block, re.I))
+        status_m = re.search(r"https?://(?:x|twitter)\.com/[A-Za-z0-9_]+/status/(\d+)", block, re.I)
+        tweet_id = status_m.group(1) if status_m else ""
+        status_url = status_m.group(0) if status_m else f"https://x.com/{handle}"
+
+        t_m = re.search(
+            r"\[(\d+\s*[smhd]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}(?:,\s*\d{4})?)\]\(https?://(?:x|twitter)\.com/[^)]+\)",
+            block,
+            re.I,
+        )
+        posted_dt = _parse_x_relative_or_short_date(t_m.group(1), now_dt) if t_m else None
+        if posted_dt is None:
+            bare_m = re.search(r"\b(\d+[smhd])\b", block)
+            if bare_m:
+                posted_dt = _parse_x_relative_or_short_date(bare_m.group(1), now_dt)
+
+        if posted_dt is not None and posted_dt < cutoff_dt:
+            continue
+        if is_pinned and posted_dt is None:
+            continue
+
+        content = _clean_jina_tweet_block(block, handle)
+        needs_expand = bool(tweet_id) and (bool(re.search(r"\bShow more\b", block, re.I)) or posted_dt is None) and expanded_count < 3
+        if needs_expand:
+            expanded_count += 1
+            full_text, pub_iso = _fetch_jina_x_status_detail(client, handle, tweet_id)
+            if pub_iso:
+                pub_dt = _parse_iso_or_none(pub_iso)
+                if pub_dt is not None:
+                    posted_dt = pub_dt
+            if full_text and len(full_text) > len(content):
+                content = full_text
+
+        if posted_dt is not None and posted_dt < cutoff_dt:
+            continue
+        if not content or len(content) < 25:
+            continue
+
+        if not tweet_id:
+            digest_hex = hashlib.sha1(content[:140].encode("utf-8")).hexdigest()[:12]
+            tweet_id = f"jina_{handle_lower}_{digest_hex}"
+
+        posts.append(
+            {
+                "profile_id": profile.get("id"),
+                "tweet_id": tweet_id,
+                "handle": handle_lower,
+                "content": content,
+                "posted_at": (posted_dt or now_dt).isoformat(),
+                "url": status_url,
+                "likes": 0,
+                "retweets": 0,
+            }
+        )
+
+    return posts
 
 
 def fetch_tweets_apify(
@@ -172,6 +368,7 @@ def fetch_tweets_syndication(
             .get("timeline", {})
             .get("entries", [])
         )
+        cutoff_dt = datetime.now(timezone.utc) - CRYPTO_X_MAX_AGE
         posts: list[dict[str, Any]] = []
         for entry in entries:
             tweet = (entry.get("content") or {}).get("tweet") or {}
@@ -179,13 +376,16 @@ def fetch_tweets_syndication(
             text = str(tweet.get("full_text") or tweet.get("text") or "").strip()
             if not tweet_id or not text:
                 continue
+            posted_dt = _parse_iso_or_none(tweet.get("created_at"))
+            if posted_dt is None or posted_dt < cutoff_dt:
+                continue
             posts.append(
                 {
                     "profile_id": profile.get("id"),
                     "tweet_id": tweet_id,
                     "handle": handle.lower(),
                     "content": text,
-                    "posted_at": _parse_iso_dt(tweet.get("created_at")),
+                    "posted_at": posted_dt.isoformat(),
                     "url": f"https://x.com/{handle}/status/{tweet_id}",
                     "likes": int(tweet.get("favorite_count") or 0),
                     "retweets": int(tweet.get("retweet_count") or 0),
@@ -245,7 +445,7 @@ def fetch_tweets_custom_rss(
         return []
 
 
-def run_crypto_x_digest(force: bool = False, dry_run: bool = False) -> int:
+def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: bool = False) -> int:
     now_madrid = datetime.now(MADRID_TZ)
     target_hour = int(get_env_optional("CRYPTO_DIGEST_HOUR_MADRID", "8") or "8")
     if not force and now_madrid.hour != target_hour:
@@ -294,17 +494,40 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False) -> int:
             handle = str(prof["handle"]).lstrip("@").lower()
             if handle in covered:
                 continue
+            prof_posts: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+
             rss_posts = fetch_tweets_custom_rss(client, prof)
             if rss_posts:
-                fetched_posts.extend(rss_posts)
                 providers_used.add("rss")
-                continue
-            syn_posts = fetch_tweets_syndication(client, prof)
-            if syn_posts:
-                fetched_posts.extend(syn_posts)
-                providers_used.add("x_syndication")
+                for p in rss_posts:
+                    if p["tweet_id"] not in seen_ids:
+                        seen_ids.add(p["tweet_id"])
+                        prof_posts.append(p)
+
+            if not prof_posts:
+                jina_posts = fetch_tweets_jina_x(client, prof)
+                if jina_posts:
+                    providers_used.add("jina_x")
+                    for p in jina_posts:
+                        if p["tweet_id"] not in seen_ids:
+                            seen_ids.add(p["tweet_id"])
+                            prof_posts.append(p)
+
+                syn_posts = fetch_tweets_syndication(client, prof)
+                if syn_posts:
+                    providers_used.add("x_syndication")
+                    for p in syn_posts:
+                        norm_prefix = p["content"][:60].lower()
+                        already_text = any(x["content"][:60].lower() == norm_prefix for x in prof_posts)
+                        if p["tweet_id"] not in seen_ids and not already_text:
+                            seen_ids.add(p["tweet_id"])
+                            prof_posts.append(p)
+
+            if prof_posts:
+                fetched_posts.extend(prof_posts)
             else:
-                logger.warning("@%s: sin tweets públicos en Syndication (considera APIFY_API_TOKEN o rss_url).", handle)
+                logger.warning("@%s: sin tweets públicos en los últimos 7 días.", handle)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         if not dry_run and supabase is not None:
@@ -317,13 +540,13 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False) -> int:
                 if prof.get("id"):
                     supabase.table("crypto_x_profiles").update({"last_fetched_at": now_iso}).eq("id", prof["id"]).execute()
 
-            since_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).isoformat()
+            since_7d = (datetime.now(timezone.utc) - CRYPTO_X_MAX_AGE).isoformat()
             handles = [str(p["handle"]).lstrip("@").lower() for p in profiles]
             db_posts = (
                 supabase.table("crypto_x_posts")
                 .select("handle, content, posted_at, url, likes, retweets")
                 .in_("handle", handles)
-                .gte("posted_at", since_72h)
+                .gte("posted_at", since_7d)
                 .order("posted_at", desc=True)
                 .limit(45)
                 .execute()
@@ -340,10 +563,10 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False) -> int:
             digest_payload = {
                 "digest_date": today_str,
                 "market_sentiment": "neutral",
-                "headline": "Sin tweets recientes disponibles para analizar hoy",
+                "headline": "Sin publicaciones recientes de mercado en los perfiles seguidos",
                 "bullets": [
-                    "No se pudieron obtener posts recientes desde X Syndication para los perfiles activos.",
-                    "Configura APIFY_API_TOKEN o una URL RSS por perfil para lectura garantizada.",
+                    "No se han encontrado posts recientes (últimos 7 días) con análisis de mercado.",
+                    "Puedes añadir una URL RSS por perfil o configurar APIFY_API_TOKEN como respaldo adicional.",
                 ],
                 "predictions": [],
                 "by_profile": [
@@ -371,9 +594,10 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False) -> int:
             ai_out = call_gemini_json(
                 client,
                 system_prompt=(
-                    f"Hoy es {today_str}. Eres un analista crypto senior que resume en español los tweets de perfiles clave de X. "
-                    "Extrae 5-7 bullets claros, predicciones concretas (ticker, sesgo, niveles, timeframe, @author_handle y source_url real) "
-                    "y un resumen por perfil. No inventes datos ni URLs."
+                    f"Hoy es {today_str}. Eres un analista crypto senior que sintetiza en español las publicaciones recientes de X de cuentas seleccionadas. "
+                    "Genera un resumen diario combinado entre los perfiles disponibles (por ejemplo @RealAlphaWhale y @RoyalKane_X) con 4 a 6 bullets de máximo valor, "
+                    "priorizando análisis del mercado crypto, niveles clave de precio, liquidez, rotación y predicciones concretas sobre BTC, ETH y Altcoins. "
+                    "Cita siempre @handle en cada bullet, ignora posts personales, autopromoción, sorteos o ruido sin contenido de mercado, y no inventes datos ni URLs."
                 ),
                 user_payload=json.dumps(compact_posts, ensure_ascii=False),
                 response_schema=DIGEST_SCHEMA,
@@ -397,18 +621,19 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False) -> int:
 
     supabase.table("crypto_daily_digests").upsert(digest_payload, on_conflict="digest_date").execute()
 
-    sent_tag = {"alcista": "🟢 Alcista", "bajista": "🔴 Bajista", "mixto": "🟡 Mixto", "neutral": "⚪ Neutral"}.get(
-        digest_payload["market_sentiment"],
-        "₿ Crypto X",
-    )
-    first_bullet = (digest_payload.get("bullets") or [""])[0]
-    send_push_notification(
-        title=f"{sent_tag} · {digest_payload['headline'][:55]}",
-        body=str(first_bullet)[:200] or f"Analizados {digest_payload['posts_analyzed']} posts de X.",
-        url="./?tab=crypto",
-        tag=f"crypto-x-{today_str}",
-        data={"digest_date": today_str, "sentiment": digest_payload["market_sentiment"]},
-    )
+    if not no_push:
+        sent_tag = {"alcista": "🟢 Alcista", "bajista": "🔴 Bajista", "mixto": "🟡 Mixto", "neutral": "⚪ Neutral"}.get(
+            digest_payload["market_sentiment"],
+            "₿ Crypto X",
+        )
+        first_bullet = (digest_payload.get("bullets") or [""])[0]
+        send_push_notification(
+            title=f"{sent_tag} · {digest_payload['headline'][:55]}",
+            body=str(first_bullet)[:200] or f"Analizados {digest_payload['posts_analyzed']} posts de X.",
+            url="./?tab=crypto",
+            tag=f"crypto-x-{today_str}",
+            data={"digest_date": today_str, "sentiment": digest_payload["market_sentiment"]},
+        )
     logger.info("Resumen Crypto X diario completado (%s).", today_str)
     return 0
 
@@ -418,8 +643,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Radar Crypto X (Twitter): resumen diario con Gemini.")
     parser.add_argument("--force", action="store_true", help="Ignora comprobación de hora en Madrid.")
     parser.add_argument("--dry-run", action="store_true", help="Ejecuta lectura y análisis sin guardar en BD ni enviar Push.")
+    parser.add_argument("--no-push", action="store_true", help="Guarda en BD pero omite la notificación Push.")
     args = parser.parse_args()
-    return run_crypto_x_digest(force=args.force, dry_run=args.dry_run)
+    return run_crypto_x_digest(force=args.force, dry_run=args.dry_run, no_push=args.no_push)
 
 
 if __name__ == "__main__":

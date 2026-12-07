@@ -1,4 +1,4 @@
-const CACHE_NAME = "gemelo-digital-pwa-v11";
+const CACHE_NAME = "gemelo-digital-pwa-v12";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

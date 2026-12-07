@@ -527,17 +527,14 @@ export async function checkCloudHealthBanner() {
 }
 
 export function initUiShell() {
-  // Tema inicial
+  // Tema inicial: claro y luminoso por defecto salvo que el usuario elija oscuro
   let savedTheme = null;
   try {
     savedTheme = window.localStorage.getItem(STORAGE_KEYS.THEME);
   } catch {
     savedTheme = null;
   }
-  if (!savedTheme && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
-    savedTheme = "dark";
-  }
-  applyTheme(savedTheme || "light");
+  applyTheme(savedTheme === "dark" ? "dark" : "light");
 
   // Modelo inicial
   try {
