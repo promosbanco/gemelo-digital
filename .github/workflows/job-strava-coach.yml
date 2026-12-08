@@ -2,7 +2,7 @@ name: Job Strava Coach IA
 
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "42 */6 * * *"
   workflow_dispatch:
 
 concurrency:

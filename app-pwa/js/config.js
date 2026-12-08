@@ -8,7 +8,7 @@ export const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v6.0"
+  PWA_VERSION: "v6.2"
 };
 
 export const isConfigured =
@@ -41,7 +41,7 @@ export const TAB_TITLES = {
   voice: "Gemini",
   agenda: "Agenda",
   running: "Running",
-  prices: "Chollos",
+  prices: "Alertas",
   crypto: "Crypto X"
 };
 
@@ -66,14 +66,13 @@ export const state = {
   calMonthExpanded: false,
   calCursorDate: new Date(),
   selectedCalDate: getLocalYmd(),
-  currentNoteFilter: "all",
+  currentReminderFilter: "pending",
+  reminderPreset: "none",
   lastGoogleSyncAt: 0,
   syncInProgress: false,
   cachedEvents: [],
   cachedNotes: [],
   cachedPlans: [],
-  cachedHabits: [],
-  cachedHabitLogs: [],
   cachedMemories: [],
 
   // Running
@@ -81,15 +80,10 @@ export const state = {
   cachedRuns: [],
   cachedHealthMetrics: [],
 
-  // Chollos
-  currentDealsSubtab: "explore",
-  currentDealSourceFilter: "all",
-  currentDealSort: "relevance",
+  // Alertas de producto multi-web
   lastDealsScanAt: 0,
-  lastSearchContext: null,
-  currentRenderedDeals: [],
   cachedRadars: [],
-  savedDealMap: {},
+  cachedFindingsByRadar: {},
 
   // Crypto X
   currentCryptoSubtab: "digest",
@@ -110,10 +104,3 @@ export const state = {
     onTopbarAction: null
   }
 };
-
-try {
-  const rawSavedDeals = window.localStorage.getItem(STORAGE_KEYS.SAVED_DEALS);
-  if (rawSavedDeals) state.savedDealMap = JSON.parse(rawSavedDeals) || {};
-} catch {
-  state.savedDealMap = {};
-}

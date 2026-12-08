@@ -2,7 +2,7 @@ name: Job Recordatorios y Sync Calendario
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "7,27,47 * * * *"
   workflow_dispatch:
 
 concurrency:

@@ -70,22 +70,37 @@ function renderCryptoDigestView() {
   const predictionsHtml = predictions.length > 0
     ? `
       <div class="soft-card">
-        <div class="micro-label" style="margin-bottom:8px;">Predicciones y niveles BTC · ETH · Alts</div>
+        <div class="row-between" style="margin-bottom:8px;">
+          <span class="micro-label">🎯 Predicciones y qué puede pasar</span>
+          <span class="micro-label">${predictions.length} escenarios</span>
+        </div>
         <div class="prediction-grid">
           ${predictions
             .map((p) => {
               const biasCls = p.bias === "alcista" ? "badge-success" : p.bias === "bajista" ? "badge-danger" : "badge-neutral";
+              const biasLabel = p.bias === "alcista" ? "🟢 Alcista" : p.bias === "bajista" ? "🔴 Bajista" : "⚪ Neutral";
               const safeUrl = sanitizeUrl(p.source_url);
+              const scenarioHtml = p.scenario
+                ? `<div class="prediction-scenario">${escapeHtml(p.scenario)}</div>`
+                : "";
+              const catalystHtml = p.catalyst
+                ? `<div class="prediction-catalyst">⚡ ${escapeHtml(p.catalyst)}</div>`
+                : "";
               return `
                 <div class="prediction-card">
                   <div class="row-between">
-                    <strong>${escapeHtml(p.ticker || "Mercado")}</strong>
-                    <span class="badge ${biasCls}">${escapeHtml(p.bias || "neutral")}</span>
+                    <div class="btn-group">
+                      <strong>${escapeHtml(p.ticker || "Mercado")}</strong>
+                      ${p.timeframe ? `<span class="badge badge-neutral">${escapeHtml(p.timeframe)}</span>` : ""}
+                    </div>
+                    <span class="badge ${biasCls}">${biasLabel}</span>
                   </div>
-                  <div class="item-meta" style="margin-top:6px;"><strong>${escapeHtml(p.target_or_levels || "—")}</strong></div>
-                  <div class="item-meta" style="font-size:12px;">
+                  ${scenarioHtml}
+                  <div class="item-meta" style="margin-top:6px;">Niveles: <strong>${escapeHtml(p.target_or_levels || "—")}</strong></div>
+                  ${catalystHtml}
+                  <div class="item-meta" style="font-size:12px; margin-top:6px;">
                     @${escapeHtml(String(p.author_handle || "").replace(/^@/, ""))}
-                    ${p.timeframe ? ` · ${escapeHtml(p.timeframe)}` : ""}
+                    ${p.confidence ? ` · Confianza ${escapeHtml(p.confidence)}` : ""}
                     ${safeUrl !== "#" ? ` · <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Ver tweet ↗</a>` : ""}
                   </div>
                 </div>
@@ -127,11 +142,11 @@ function renderCryptoDigestView() {
         <span class="badge ${sent.cls}">${sent.label}</span>
         <span class="micro-label">${digest.posts_analyzed || 0} posts analizados</span>
       </div>
-      <div class="micro-label" style="margin-top:10px;">Resumen del mercado hoy · BTC · ETH · Alts</div>
+      <div class="micro-label" style="margin-top:10px;">Previsión del mercado · Qué esperar</div>
       <h3 class="item-title" style="font-size:17px; margin-top:4px;">${escapeHtml(digest.headline)}</h3>
       ${bulletsHtml}
       <div style="margin-top:12px;">
-        <button id="ask-gemini-crypto-btn" class="btn btn-primary btn-sm" type="button">✨ Preguntar a Gemini sobre hoy</button>
+        <button id="ask-gemini-crypto-btn" class="btn btn-primary btn-sm" type="button">✨ Profundizar escenarios con Gemini</button>
       </div>
     </article>
     ${predictionsHtml}
@@ -140,7 +155,7 @@ function renderCryptoDigestView() {
 
   document.getElementById("ask-gemini-crypto-btn")?.addEventListener("click", () => {
     sendToGemini({
-      text: `Profundiza en el resumen Crypto X del ${digest.digest_date} ("${digest.headline}"). ¿Qué niveles clave o riesgos destacan hoy en BTC, ETH y altcoins?`
+      text: `Profundiza en las predicciones Crypto del ${digest.digest_date} ("${digest.headline}"). Dame escenario alcista, escenario bajista, niveles de invalidación y catalizadores clave a vigilar ahora en BTC, ETH y altcoins.`
     });
   });
 }

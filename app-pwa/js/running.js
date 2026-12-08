@@ -1,11 +1,10 @@
 // ============================================================================
-// RUNNING: API COMPLETA + STRAVA + INTERVALS.ICU + GPX/TCX + NO BORRAR PASADOS
+// RUNNING: API COMPLETA + STRAVA + INTERVALS.ICU + COACH IA
 // ============================================================================
 
 import { CONFIG, STORAGE_KEYS, state } from "./config.js";
 import { callEdgeFunction, supabaseClient } from "./auth.js";
 import {
-  compressImageFileToJpegBase64,
   escapeHtml,
   formatDateOnly,
   formatDateTime,
@@ -254,255 +253,6 @@ function openRunDetailModal(act) {
     showToast("Carrera borrada.");
     await loadRunning();
   });
-}
-
-export function openManualRunModal() {
-  const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  openModal(
-    "Registrar carrera completa",
-    `
-    <form id="m-manual-run-form" class="stack-form">
-      <div class="field-row">
-        <div class="field" style="flex:1;"><label for="m-run-name">Nombre</label><input id="m-run-name" type="text" required value="Entreno Running" /></div>
-        <div class="field" style="flex:1;"><label for="m-run-date">Fecha</label><input id="m-run-date" type="datetime-local" required value="${nowLocal}" /></div>
-      </div>
-      <div class="field-row">
-        <div class="field"><label for="m-run-dist">Distancia (km)</label><input id="m-run-dist" type="number" step="0.01" required placeholder="10.0" /></div>
-        <div class="field"><label for="m-run-min">Duración (min)</label><input id="m-run-min" type="number" step="0.1" required placeholder="46.5" /></div>
-      </div>
-      <div class="field-row">
-        <div class="field"><label for="m-run-hr">FC media</label><input id="m-run-hr" type="number" placeholder="165" /></div>
-        <div class="field"><label for="m-run-maxhr">FC máx</label><input id="m-run-maxhr" type="number" placeholder="182" /></div>
-      </div>
-      <div class="field-row">
-        <div class="field"><label for="m-run-watts">Potencia (W)</label><input id="m-run-watts" type="number" placeholder="280" /></div>
-        <div class="field"><label for="m-run-cad">Cadencia (spm)</label><input id="m-run-cad" type="number" placeholder="178" /></div>
-        <div class="field"><label for="m-run-elev">Desnivel (m)</label><input id="m-run-elev" type="number" placeholder="65" /></div>
-      </div>
-      <div class="field">
-        <label for="m-run-rpe">Sensaciones (opcional)</label>
-        <input id="m-run-rpe" type="text" placeholder="Ej. Buenas piernas, ritmo controlado" />
-      </div>
-      <button class="btn btn-primary btn-block" type="submit">Guardar por API y adaptar plan</button>
-    </form>
-    `
-  );
-
-  document.getElementById("m-manual-run-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const btn = ev.target.querySelector("button[type='submit']");
-    const dist = Number(document.getElementById("m-run-dist").value);
-    const min = Number(document.getElementById("m-run-min").value);
-    if (!dist || !min) return;
-    btn.disabled = true;
-    btn.textContent = "Guardando...";
-    try {
-      const dateVal = document.getElementById("m-run-date").value;
-      const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
-        mode: "save_run",
-        name: document.getElementById("m-run-name").value.trim(),
-        activity_date: dateVal ? new Date(dateVal).toISOString() : new Date().toISOString(),
-        distance_km: dist,
-        duration_min: min,
-        avg_hr: Number(document.getElementById("m-run-hr").value) || null,
-        max_hr: Number(document.getElementById("m-run-maxhr").value) || null,
-        avg_watts: Number(document.getElementById("m-run-watts").value) || null,
-        avg_cadence: Number(document.getElementById("m-run-cad").value) || null,
-        elevation_gain: Number(document.getElementById("m-run-elev").value) || null,
-        rpe_notes: document.getElementById("m-run-rpe").value.trim() || null,
-        source: "manual",
-        adapt_plan: true
-      });
-      if (res.next_workout) {
-        state.currentNextWorkout = res.next_workout;
-        try { window.localStorage.setItem(STORAGE_KEYS.NEXT_WORKOUT, JSON.stringify(res.next_workout)); } catch {}
-        renderNextWorkoutGuideCard(res.next_workout);
-      }
-      closeModal();
-      showToast(res.coach_summary || "Carrera guardada.");
-      await loadRunning();
-    } catch (err) {
-      showToast(err.message);
-      btn.disabled = false;
-      btn.textContent = "Guardar por API y adaptar plan";
-    }
-  });
-}
-
-function haversineMeters(lat1, lon1, lat2, lon2) {
-  const R = 6371000;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function parseWorkoutFileXml(xmlText, fileName) {
-  const doc = new DOMParser().parseFromString(xmlText, "application/xml");
-  const isTcx = doc.getElementsByTagName("Trackpoint").length > 0 && doc.getElementsByTagName("trkpt").length === 0;
-  const points = [];
-  let totalDistM = 0;
-
-  if (isTcx) {
-    const tps = Array.from(doc.getElementsByTagName("Trackpoint"));
-    for (const tp of tps) {
-      const timeStr = tp.getElementsByTagName("Time")[0]?.textContent?.trim();
-      const ts = timeStr ? Date.parse(timeStr) : NaN;
-      const distM = Number(tp.getElementsByTagName("DistanceMeters")[0]?.textContent || NaN);
-      const alt = Number(tp.getElementsByTagName("AltitudeMeters")[0]?.textContent || NaN);
-      const hr = Number(tp.getElementsByTagName("Value")[0]?.textContent || NaN);
-      const cadRaw = Number(tp.getElementsByTagName("RunCadence")[0]?.textContent || tp.getElementsByTagName("Cadence")[0]?.textContent || NaN);
-      const watts = Number(tp.getElementsByTagName("Watts")[0]?.textContent || NaN);
-      if (Number.isFinite(distM)) totalDistM = Math.max(totalDistM, distM);
-      points.push({
-        ts: Number.isFinite(ts) ? ts : null,
-        distM: Number.isFinite(distM) ? distM : totalDistM,
-        alt: Number.isFinite(alt) ? alt : null,
-        hr: Number.isFinite(hr) && hr > 35 ? hr : null,
-        cadence: Number.isFinite(cadRaw) && cadRaw > 0 ? (cadRaw < 120 ? cadRaw * 2 : cadRaw) : null,
-        watts: Number.isFinite(watts) && watts > 0 ? watts : null
-      });
-    }
-  } else {
-    const trkpts = Array.from(doc.getElementsByTagName("trkpt"));
-    let prevLat = null;
-    let prevLon = null;
-    for (const pt of trkpts) {
-      const lat = Number(pt.getAttribute("lat"));
-      const lon = Number(pt.getAttribute("lon"));
-      if (prevLat !== null && Number.isFinite(lat) && Number.isFinite(lon)) {
-        totalDistM += haversineMeters(prevLat, prevLon, lat, lon);
-      }
-      prevLat = lat;
-      prevLon = lon;
-      const timeStr = pt.getElementsByTagName("time")[0]?.textContent?.trim();
-      const ts = timeStr ? Date.parse(timeStr) : NaN;
-      const alt = Number(pt.getElementsByTagName("ele")[0]?.textContent || NaN);
-      const allChildren = Array.from(pt.getElementsByTagName("*"));
-      const findTagNum = (names) => {
-        for (const el of allChildren) {
-          const local = (el.localName || el.tagName || "").toLowerCase();
-          if (names.includes(local)) {
-            const v = Number(el.textContent);
-            if (Number.isFinite(v)) return v;
-          }
-        }
-        return null;
-      };
-      const hr = findTagNum(["hr", "heartrate"]);
-      const cadRaw = findTagNum(["cad", "cadence", "runcadence"]);
-      const watts = findTagNum(["power", "watts"]);
-      points.push({
-        ts: Number.isFinite(ts) ? ts : null,
-        distM: totalDistM,
-        alt: Number.isFinite(alt) ? alt : null,
-        hr: hr && hr > 35 ? hr : null,
-        cadence: cadRaw && cadRaw > 0 ? (cadRaw < 120 ? cadRaw * 2 : cadRaw) : null,
-        watts: watts && watts > 0 ? watts : null
-      });
-    }
-  }
-
-  if (points.length < 2 || totalDistM < 100) {
-    throw new Error("El archivo GPX/TCX no contiene suficientes puntos de carrera.");
-  }
-
-  const validTimes = points.filter((p) => p.ts !== null).map((p) => p.ts);
-  const startTs = validTimes.length > 0 ? validTimes[0] : Date.now();
-  const endTs = validTimes.length > 1 ? validTimes[validTimes.length - 1] : startTs + Math.round((totalDistM / 1000) * 300 * 1000);
-  const movingSec = Math.max(60, Math.round((endTs - startTs) / 1000));
-
-  const hrs = points.map((p) => p.hr).filter((v) => v !== null);
-  const cads = points.map((p) => p.cadence).filter((v) => v !== null);
-  const wattsArr = points.map((p) => p.watts).filter((v) => v !== null);
-  const alts = points.map((p) => p.alt).filter((v) => v !== null);
-
-  let elevGain = 0;
-  for (let i = 1; i < alts.length; i += 1) {
-    const diff = alts[i] - alts[i - 1];
-    if (diff > 0.4) elevGain += diff;
-  }
-
-  // Splits por km
-  const splits = [];
-  let nextKm = 1;
-  let splitStartIdx = 0;
-  for (let i = 1; i < points.length; i += 1) {
-    if (points[i].distM >= nextKm * 1000 || i === points.length - 1) {
-      const segDistKm = (points[i].distM - points[splitStartIdx].distM) / 1000;
-      const segTimeSec = points[i].ts && points[splitStartIdx].ts
-        ? Math.max(1, (points[i].ts - points[splitStartIdx].ts) / 1000)
-        : (segDistKm / (totalDistM / 1000)) * movingSec;
-      const segHrs = points.slice(splitStartIdx, i + 1).map((p) => p.hr).filter((v) => v !== null);
-      const startAlt = points[splitStartIdx].alt;
-      const endAlt = points[i].alt;
-      if (segDistKm >= 0.15) {
-        splits.push({
-          split: nextKm,
-          distance_km: Number(segDistKm.toFixed(2)),
-          moving_time_sec: Math.round(segTimeSec),
-          pace_sec_km: Number((segTimeSec / segDistKm).toFixed(1)),
-          avg_hr: segHrs.length ? Math.round(segHrs.reduce((a, b) => a + b, 0) / segHrs.length) : null,
-          elev_diff: startAlt !== null && endAlt !== null ? Number((endAlt - startAlt).toFixed(1)) : null
-        });
-      }
-      nextKm += 1;
-      splitStartIdx = i;
-    }
-  }
-
-  // Downsample a ~100 puntos para streams_json
-  const step = Math.max(1, Math.floor(points.length / 100));
-  const sDist = [];
-  const sPace = [];
-  const sHr = [];
-  const sWatts = [];
-  const sCad = [];
-  const sAlt = [];
-  for (let i = 0; i < points.length; i += step) {
-    const p = points[i];
-    const prev = points[Math.max(0, i - step)];
-    sDist.push(Number((p.distM / 1000).toFixed(2)));
-    let pace = null;
-    if (i > 0 && p.ts && prev.ts && p.ts > prev.ts && p.distM > prev.distM) {
-      const speed = (p.distM - prev.distM) / ((p.ts - prev.ts) / 1000);
-      if (speed > 0.8) pace = Number((1000 / speed).toFixed(1));
-    }
-    sPace.push(pace && pace < 720 ? pace : null);
-    sHr.push(p.hr ? Math.round(p.hr) : null);
-    sWatts.push(p.watts ? Math.round(p.watts) : null);
-    sCad.push(p.cadence ? Math.round(p.cadence) : null);
-    sAlt.push(p.alt !== null ? Number(p.alt.toFixed(1)) : null);
-  }
-
-  const nameNode = doc.getElementsByTagName("name")[0]?.textContent?.trim();
-  return {
-    name: nameNode || fileName.replace(/\.(gpx|tcx)$/i, "") || "Entreno GPX",
-    activity_date: new Date(startTs).toISOString(),
-    distance_km: Number((totalDistM / 1000).toFixed(3)),
-    moving_time_sec: movingSec,
-    avg_hr: hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null,
-    max_hr: hrs.length ? Math.round(Math.max(...hrs)) : null,
-    avg_watts: wattsArr.length ? Math.round(wattsArr.reduce((a, b) => a + b, 0) / wattsArr.length) : null,
-    max_watts: wattsArr.length ? Math.round(Math.max(...wattsArr)) : null,
-    avg_cadence: cads.length ? Math.round(cads.reduce((a, b) => a + b, 0) / cads.length) : null,
-    elevation_gain: alts.length ? Math.round(elevGain) : null,
-    elev_high: alts.length ? Math.round(Math.max(...alts)) : null,
-    elev_low: alts.length ? Math.round(Math.min(...alts)) : null,
-    splits_json: splits,
-    streams_json: {
-      distance_km: sDist,
-      pace_sec_km: sPace,
-      hr: sHr,
-      watts: sWatts,
-      cadence: sCad,
-      altitude: sAlt
-    },
-    source: isTcx ? "tcx_import" : "gpx_import"
-  };
 }
 
 function openConnectStravaModal() {
@@ -793,7 +543,7 @@ export async function loadRunning() {
   const actsEl = document.getElementById("running-activities-list");
   if (actsEl) {
     if (acts.length === 0) {
-      actsEl.innerHTML = '<div class="empty-box">Sin carreras registradas. Pulsa <strong>↻ Strava</strong>, <strong>⚡ Intervals</strong> o <strong>📂 GPX/TCX</strong> para importarlas.</div>';
+      actsEl.innerHTML = '<div class="empty-box">Sin carreras registradas. Pulsa <strong>↻ Strava</strong> o <strong>⚡ Intervals</strong> para importarlas.</div>';
     } else {
       actsEl.innerHTML = acts
         .map((act) => {
@@ -840,51 +590,6 @@ export function initRunning() {
     syncStravaAction({ resyncRecent: true });
   });
   document.getElementById("sync-intervals-btn")?.addEventListener("click", syncIntervalsAction);
-
-  const gpxInput = document.getElementById("run-gpx-input");
-  document.getElementById("run-gpx-btn")?.addEventListener("click", () => gpxInput?.click());
-  gpxInput?.addEventListener("change", async () => {
-    const file = gpxInput.files?.[0];
-    gpxInput.value = "";
-    if (!file) return;
-    showToast("Importando archivo GPX/TCX...");
-    try {
-      const text = await file.text();
-      const parsed = parseWorkoutFileXml(text, file.name);
-      const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
-        mode: "save_run",
-        ...parsed,
-        adapt_plan: true
-      });
-      if (res.next_workout) renderNextWorkoutGuideCard(res.next_workout);
-      showToast(res.coach_summary || "Carrera GPX/TCX importada con telemetría.");
-      await loadRunning();
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  const shotInput = document.getElementById("run-screenshot-input");
-  document.getElementById("run-screenshot-btn")?.addEventListener("click", () => shotInput?.click());
-  shotInput?.addEventListener("change", async () => {
-    const file = shotInput.files?.[0];
-    shotInput.value = "";
-    if (!file) return;
-    showToast("Leyendo captura con Gemini...");
-    try {
-      const comp = await compressImageFileToJpegBase64(file, 1280);
-      const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
-        mode: "import_screenshot",
-        imageBase64: comp.base64,
-        imageMimeType: comp.mimeType
-      });
-      if (res.next_workout) renderNextWorkoutGuideCard(res.next_workout);
-      showToast(res.coach_summary || "Carrera importada.");
-      await loadRunning();
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
 
   document.getElementById("adapt-plan-btn")?.addEventListener("click", () => {
     openModal(

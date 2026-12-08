@@ -42,26 +42,30 @@ DIGEST_SCHEMA: dict[str, Any] = {
         },
         "headline": {
             "type": "STRING",
-            "description": "Titular breve en español resumiendo la tesis combinada sobre BTC, ETH y Alts (máx 95 caracteres).",
+            "description": "Titular predictivo ultra conciso en español (máx 95 caracteres) resumiendo qué se espera que ocurra ahora en el mercado crypto.",
         },
         "bullets": {
             "type": "ARRAY",
             "items": {"type": "STRING"},
-            "description": "4 a 6 bullets combinados entre ambos perfiles en español, priorizando análisis y predicciones sobre BTC, ETH y Altcoins (cita @handle).",
+            "description": "3 a 5 bullets breves y directos en español centrados en predicciones y próximos movimientos del mercado (escenario principal BTC, escenario ETH/Altcoins, catalizadores inmediatos y riesgo/invalidación). Cita @handle.",
         },
         "predictions": {
             "type": "ARRAY",
+            "description": "3 a 6 predicciones estructuradas cubriendo BTC, ETH, SOL/Alts y Mercado general.",
             "items": {
                 "type": "OBJECT",
                 "properties": {
                     "ticker": {"type": "STRING"},
                     "bias": {"type": "STRING", "enum": ["alcista", "bajista", "neutral"]},
-                    "target_or_levels": {"type": "STRING"},
-                    "timeframe": {"type": "STRING"},
+                    "scenario": {"type": "STRING", "description": "1 frase concisa de qué predicen que va a suceder próximamente."},
+                    "target_or_levels": {"type": "STRING", "description": "Niveles clave: soportes, resistencias u objetivos."},
+                    "catalyst": {"type": "STRING", "description": "Catalizador o condición que activa el movimiento."},
+                    "timeframe": {"type": "STRING", "description": "Ej. 24-72h, Esta semana, Medio plazo."},
+                    "confidence": {"type": "STRING", "enum": ["alta", "media", "especulativa"]},
                     "author_handle": {"type": "STRING"},
                     "source_url": {"type": "STRING"},
                 },
-                "required": ["ticker", "bias", "target_or_levels", "author_handle"],
+                "required": ["ticker", "bias", "scenario", "target_or_levels", "author_handle"],
             },
         },
         "by_profile": {
@@ -70,7 +74,7 @@ DIGEST_SCHEMA: dict[str, Any] = {
                 "type": "OBJECT",
                 "properties": {
                     "handle": {"type": "STRING"},
-                    "summary": {"type": "STRING"},
+                    "summary": {"type": "STRING", "description": "Resumen conciso de la previsión de mercado de este analista."},
                     "top_tweet_url": {"type": "STRING"},
                 },
                 "required": ["handle", "summary"],
@@ -79,6 +83,43 @@ DIGEST_SCHEMA: dict[str, Any] = {
     },
     "required": ["market_sentiment", "headline", "bullets", "predictions", "by_profile"],
 }
+
+
+def fetch_live_crypto_quotes(client: httpx.Client) -> dict[str, dict[str, Any]]:
+    """Obtiene precios spot actuales (CoinGecko + fallback Coinbase) para anclar predicciones."""
+    quotes: dict[str, dict[str, Any]] = {}
+    cg_map = {"bitcoin": "BTC", "ethereum": "ETH", "solana": "SOL"}
+    try:
+        resp = client.get(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={"ids": "bitcoin,ethereum,solana", "vs_currencies": "usd", "include_24hr_change": "true"},
+            timeout=8.0,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            for cg_id, sym in cg_map.items():
+                entry = data.get(cg_id) or {}
+                if entry.get("usd"):
+                    quotes[sym] = {
+                        "price": float(entry["usd"]),
+                        "change_24h": round(float(entry.get("usd_24h_change") or 0), 2),
+                        "source": "CoinGecko",
+                    }
+    except Exception as exc:
+        logger.debug("CoinGecko fallo en crypto digest: %s", exc)
+
+    for sym in ("BTC", "ETH", "SOL"):
+        if sym in quotes:
+            continue
+        try:
+            cb = client.get(f"https://api.coinbase.com/v2/prices/{sym}-USD/spot", timeout=6.0)
+            if cb.status_code == 200:
+                amt = float((cb.json().get("data") or {}).get("amount") or 0)
+                if amt > 0:
+                    quotes[sym] = {"price": amt, "change_24h": 0.0, "source": "Coinbase"}
+        except Exception:
+            pass
+    return quotes
 
 
 def _parse_iso_or_none(raw: str | None) -> datetime | None:
@@ -445,23 +486,40 @@ def fetch_tweets_custom_rss(
         return []
 
 
+def _was_sent_today(supabase: Any, state_key: str, today_str: str) -> bool:
+    try:
+        res = supabase.table("app_integrations").select("config").eq("provider", state_key).limit(1).execute()
+        rows = res.data or []
+        if rows:
+            cfg = rows[0].get("config") or {}
+            return cfg.get("last_sent_date") == today_str
+    except Exception:
+        pass
+    return False
+
+
+def _mark_sent_today(supabase: Any, state_key: str, today_str: str) -> None:
+    try:
+        supabase.table("app_integrations").upsert(
+            {
+                "provider": state_key,
+                "config": {
+                    "last_sent_date": today_str,
+                    "sent_at": datetime.now(timezone.utc).isoformat(),
+                },
+            },
+            on_conflict="provider",
+        ).execute()
+    except Exception as exc:
+        logger.debug("No se pudo guardar estado push %s: %s", state_key, exc)
+
+
 def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: bool = False) -> int:
     now_madrid = datetime.now(MADRID_TZ)
-    target_hour = int(get_env_optional("CRYPTO_DIGEST_HOUR_MADRID", "8") or "8")
-    if not force and now_madrid.hour != target_hour:
-        logger.info(
-            "Hora actual Madrid %02d:%02d != %02d:00. Esperando al cron exacto.",
-            now_madrid.hour,
-            now_madrid.minute,
-            target_hour,
-        )
-        return 0
-
     today_str = now_madrid.date().isoformat()
     apify_token = get_env_optional("APIFY_API_TOKEN")
 
     if dry_run:
-        # En dry-run intentamos usar Supabase si existe, o perfiles por defecto si no hay BD
         profiles = list(DEFAULT_PROFILES)
         supabase = None
         try:
@@ -473,6 +531,13 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: boo
             pass
     else:
         supabase = get_supabase()
+        if not force:
+            if not (7 <= now_madrid.hour <= 22):
+                logger.info("Hora actual Madrid %02d:%02d fuera de ventana (07-22h). Omitiendo.", now_madrid.hour, now_madrid.minute)
+                return 0
+            if _was_sent_today(supabase, "push_state_crypto_digest", today_str):
+                logger.info("Digest Crypto X ya generado y enviado hoy (%s). Omitiendo.", today_str)
+                return 0
         res = supabase.table("crypto_x_profiles").select("*").eq("active", True).order("handle").execute()
         profiles = res.data or []
         if not profiles:
@@ -581,6 +646,7 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: boo
                 "model_used": "none",
             }
         else:
+            live_quotes = fetch_live_crypto_quotes(client)
             compact_posts = [
                 {
                     "handle": p["handle"],
@@ -594,12 +660,17 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: boo
             ai_out = call_gemini_json(
                 client,
                 system_prompt=(
-                    f"Hoy es {today_str}. Eres un analista crypto senior que sintetiza en español las publicaciones recientes de X de cuentas seleccionadas. "
-                    "Genera un resumen diario combinado entre los perfiles disponibles (por ejemplo @RealAlphaWhale y @RoyalKane_X) con 4 a 6 bullets de máximo valor, "
-                    "priorizando análisis del mercado crypto, niveles clave de precio, liquidez, rotación y predicciones concretas sobre BTC, ETH y Altcoins. "
-                    "Cita siempre @handle en cada bullet, ignora posts personales, autopromoción, sorteos o ruido sin contenido de mercado, y no inventes datos ni URLs."
+                    f"Hoy es {today_str}. Eres un estratega crypto senior que sintetiza en español publicaciones recientes de X (por ejemplo @RealAlphaWhale y @RoyalKane_X) "
+                    "para responder qué va a pasar ahora en el mercado. "
+                    "PRIORIDAD ABSOLUTA: predicciones concretas, próximos movimientos esperados, escenarios alcista/bajista, niveles clave (soportes/resistencias/objetivos), "
+                    "catalizadores macro o de liquidez y señales de invalidación para BTC, ETH y Altcoins. "
+                    "Usa `live_market_prices` para contextualizar los precios actuales reales y descarta cifras viejas fuera de mercado si contradicen la cotización actual. "
+                    "Mantén los bullets resumidos (3 a 5 bullets cortos de alto impacto), cita siempre @handle en cada bullet, ignora autopromoción/sorteos y no inventes datos ni URLs."
                 ),
-                user_payload=json.dumps(compact_posts, ensure_ascii=False),
+                user_payload=json.dumps(
+                    {"today": today_str, "live_market_prices": live_quotes, "recent_posts": compact_posts},
+                    ensure_ascii=False,
+                ),
                 response_schema=DIGEST_SCHEMA,
                 temperature=0.2,
                 max_output_tokens=3072,
@@ -627,13 +698,15 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: boo
             "₿ Crypto X",
         )
         first_bullet = (digest_payload.get("bullets") or [""])[0]
-        send_push_notification(
+        push_res = send_push_notification(
             title=f"{sent_tag} · {digest_payload['headline'][:55]}",
             body=str(first_bullet)[:200] or f"Analizados {digest_payload['posts_analyzed']} posts de X.",
             url="./?tab=crypto",
             tag=f"crypto-x-{today_str}",
             data={"digest_date": today_str, "sentiment": digest_payload["market_sentiment"]},
         )
+        if push_res.get("sent", 0) > 0:
+            _mark_sent_today(supabase, "push_state_crypto_digest", today_str)
     logger.info("Resumen Crypto X diario completado (%s).", today_str)
     return 0
 

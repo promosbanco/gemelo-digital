@@ -38,6 +38,34 @@ def _is_missing_col_error(exc: Exception) -> bool:
     return "42703" in msg or "PGRST204" in msg or "notified_at" in msg or "does not exist" in msg
 
 
+def _was_sent_today(supabase: Any, state_key: str, today_str: str) -> bool:
+    try:
+        res = supabase.table("app_integrations").select("config").eq("provider", state_key).limit(1).execute()
+        rows = res.data or []
+        if rows:
+            cfg = rows[0].get("config") or {}
+            return cfg.get("last_sent_date") == today_str
+    except Exception:
+        pass
+    return False
+
+
+def _mark_sent_today(supabase: Any, state_key: str, today_str: str) -> None:
+    try:
+        supabase.table("app_integrations").upsert(
+            {
+                "provider": state_key,
+                "config": {
+                    "last_sent_date": today_str,
+                    "sent_at": datetime.now(timezone.utc).isoformat(),
+                },
+            },
+            on_conflict="provider",
+        ).execute()
+    except Exception as exc:
+        logger.debug("No se pudo guardar estado push %s: %s", state_key, exc)
+
+
 def run_reminders(dry_run: bool = False) -> int:
     try:
         sync_google_calendar()
@@ -46,12 +74,12 @@ def run_reminders(dry_run: bool = False) -> int:
 
     supabase = get_supabase()
     now_utc = datetime.now(timezone.utc)
-    soon_utc = now_utc + timedelta(minutes=45)
-    lookback_utc = now_utc - timedelta(hours=2)
+    soon_utc = now_utc + timedelta(minutes=120)
+    lookback_utc = now_utc - timedelta(hours=18)
 
     sent_count = 0
 
-    # 1. Recordatorios de agenda próximos (próximos 45 min)
+    # 1. Recordatorios de agenda próximos (próximos 120 min)
     events = (
         supabase.table("agenda_events")
         .select("*")
@@ -81,14 +109,14 @@ def run_reminders(dry_run: bool = False) -> int:
                     logger.warning("No se pudo actualizar notified_at en agenda_events: %s", exc)
         sent_count += 1
 
-    # 2. Recordatorios de notas con remind_at vencido o inminente
+    # 2. Recordatorios de notas con remind_at vencido o inminente (ventana amplia de 18h por retrasos de cron)
     notes = (
         supabase.table("inbox_notes")
         .select("*")
         .eq("done", False)
         .not_.is_("remind_at", "null")
         .gte("remind_at", lookback_utc.isoformat())
-        .lte("remind_at", (now_utc + timedelta(minutes=10)).isoformat())
+        .lte("remind_at", (now_utc + timedelta(minutes=20)).isoformat())
         .execute()
         .data
         or []
@@ -114,23 +142,25 @@ def run_reminders(dry_run: bool = False) -> int:
 
 def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
     now_madrid = datetime.now(MADRID_TZ)
-    target_hour = int(get_env_optional("BRIEFING_HOUR_MADRID", "8") or "8")
-    if not force and now_madrid.hour != target_hour:
-        logger.info(
-            "Hora actual en Madrid %02d:%02d != %02d:00. Esperando al cron exacto.",
-            now_madrid.hour,
-            now_madrid.minute,
-            target_hour,
-        )
-        return 0
+    today_madrid = now_madrid.date().isoformat()
+    supabase = get_supabase()
+
+    if not force:
+        if not (7 <= now_madrid.hour <= 15):
+            logger.info(
+                "Hora actual en Madrid %02d:%02d fuera de ventana matutina (07-15h). Omitiendo.",
+                now_madrid.hour,
+                now_madrid.minute,
+            )
+            return 0
+        if _was_sent_today(supabase, "push_state_daily_briefing", today_madrid):
+            logger.info("Briefing diario ya enviado hoy (%s). Omitiendo duplicado.", today_madrid)
+            return 0
 
     try:
         sync_google_calendar()
     except Exception as exc:
         logger.warning("Sync calendario previo a briefing falló: %s", exc)
-
-    supabase = get_supabase()
-    today_madrid = now_madrid.date().isoformat()
     start_day_utc = datetime(now_madrid.year, now_madrid.month, now_madrid.day, tzinfo=MADRID_TZ).astimezone(timezone.utc)
     end_day_utc = start_day_utc + timedelta(days=1)
 
@@ -165,21 +195,8 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
         .data
         or []
     )
-    habits_pending: list[str] = []
     latest_health: dict[str, Any] = {}
     try:
-        active_habits = supabase.table("habits").select("id, name").eq("active", True).execute().data or []
-        logs_today = (
-            supabase.table("habit_logs")
-            .select("habit_id")
-            .eq("log_date", today_madrid)
-            .eq("completed", True)
-            .execute()
-            .data
-            or []
-        )
-        done_ids = {str(r["habit_id"]) for r in logs_today}
-        habits_pending = [str(h["name"]) for h in active_habits if str(h["id"]) not in done_ids]
         health_rows = (
             supabase.table("health_daily_metrics")
             .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms")
@@ -231,7 +248,6 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
         "today_madrid": today_madrid,
         "events_today": formatted_events,
         "pending_notes": pending_notes,
-        "habits_pending_today": habits_pending,
         "latest_health": latest_health,
         "upcoming_training": upcoming_plan,
         "recent_deals": recent_deals,
@@ -266,35 +282,39 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
 
     logger.info("Daily briefing -> %s | %s", briefing_title, briefing_body)
     if not dry_run:
-        send_push_notification(
+        res = send_push_notification(
             title=briefing_title,
             body=briefing_body,
             url="./?tab=voice&briefing=1",
             tag=f"daily-briefing-{today_madrid}",
             data={"date": today_madrid, "events": len(events_today), "notes": len(pending_notes)},
         )
+        if res.get("sent", 0) > 0:
+            _mark_sent_today(supabase, "push_state_daily_briefing", today_madrid)
     return 0
 
 
 def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
     now_madrid = datetime.now(MADRID_TZ)
-    target_hour = int(get_env_optional("EVENING_HOUR_MADRID", "21") or "21")
-    if not force and now_madrid.hour != target_hour:
-        logger.info(
-            "Hora actual en Madrid %02d:%02d != %02d:30. Esperando al cron nocturno exacto.",
-            now_madrid.hour,
-            now_madrid.minute,
-            target_hour,
-        )
-        return 0
+    today_madrid = now_madrid.date().isoformat()
+    supabase = get_supabase()
+
+    if not force:
+        if not (19 <= now_madrid.hour <= 23):
+            logger.info(
+                "Hora actual en Madrid %02d:%02d fuera de ventana nocturna (19-23h). Omitiendo.",
+                now_madrid.hour,
+                now_madrid.minute,
+            )
+            return 0
+        if _was_sent_today(supabase, "push_state_evening_wrapup", today_madrid):
+            logger.info("Cierre nocturno ya enviado hoy (%s). Omitiendo duplicado.", today_madrid)
+            return 0
 
     try:
         sync_google_calendar()
     except Exception as exc:
         logger.warning("Sync calendario previo a cierre nocturno falló: %s", exc)
-
-    supabase = get_supabase()
-    today_madrid = now_madrid.date().isoformat()
     tomorrow_date = (now_madrid + timedelta(days=1)).date()
     tomorrow_str = tomorrow_date.isoformat()
     start_tom_utc = datetime(
@@ -340,23 +360,6 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
         or []
     )
 
-    habits_pending: list[str] = []
-    try:
-        active_habits = supabase.table("habits").select("id, name").eq("active", True).execute().data or []
-        logs_today = (
-            supabase.table("habit_logs")
-            .select("habit_id")
-            .eq("log_date", today_madrid)
-            .eq("completed", True)
-            .execute()
-            .data
-            or []
-        )
-        done_ids = {str(r["habit_id"]) for r in logs_today}
-        habits_pending = [str(h["name"]) for h in active_habits if str(h["id"]) not in done_ids]
-    except Exception:
-        pass
-
     formatted_tomorrow = [
         {
             "time": _parse_iso(e["event_date"]).astimezone(MADRID_TZ).strftime("%H:%M")
@@ -375,7 +378,7 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
             "push_title": {"type": "STRING", "description": "Máx 45 caracteres."},
             "push_body": {
                 "type": "STRING",
-                "description": "Resumen nocturno conciso en español (máx 210 caracteres): hábitos sin marcar hoy, tareas urgentes y primera cita o entreno de mañana.",
+                "description": "Resumen nocturno conciso en español (máx 210 caracteres): recordatorios urgentes pendientes y primera cita o entreno de mañana.",
             },
         },
         "required": ["push_title", "push_body"],
@@ -383,7 +386,6 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
     context = {
         "today_madrid": today_madrid,
         "tomorrow_madrid": tomorrow_str,
-        "habits_pending_today": habits_pending,
         "urgent_or_due_today_tasks": [t.get("content") for t in today_urgent_tasks[:5]],
         "tomorrow_events": formatted_tomorrow,
         "tomorrow_training": tomorrow_plan,
@@ -403,10 +405,8 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
     except Exception as exc:
         logger.warning("Gemini fallback para cierre nocturno: %s", exc)
         parts: list[str] = []
-        if habits_pending:
-            parts.append(f"Hábitos hoy: {', '.join(habits_pending[:2])}")
         if today_urgent_tasks:
-            parts.append(f"{len(today_urgent_tasks)} tareas prioritarias")
+            parts.append(f"{len(today_urgent_tasks)} recordatorios pendientes")
         if formatted_tomorrow:
             ev0 = formatted_tomorrow[0]
             parts.append(f"Mañana {ev0['time']} {ev0['title']}")
@@ -416,13 +416,15 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
 
     logger.info("Evening wrap-up -> %s | %s", wrap_title, wrap_body)
     if not dry_run:
-        send_push_notification(
+        res = send_push_notification(
             title=wrap_title,
             body=wrap_body,
             url="./?tab=voice",
             tag=f"evening-wrapup-{today_madrid}",
             data={"date": today_madrid, "tomorrow_events": len(formatted_tomorrow)},
         )
+        if res.get("sent", 0) > 0:
+            _mark_sent_today(supabase, "push_state_evening_wrapup", today_madrid)
     return 0
 
 

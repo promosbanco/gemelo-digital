@@ -422,6 +422,26 @@ export async function updatePushButtonState() {
   }
 }
 
+export async function autoResyncPushSubscription() {
+  if (!supabaseClient || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    return;
+  }
+  if (Notification.permission !== "granted") return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const subJson = sub.toJSON();
+    if (!subJson?.endpoint) return;
+    await supabaseClient.from("push_subscriptions").upsert(
+      { endpoint: subJson.endpoint, p256dh: subJson.keys?.p256dh || "", auth: subJson.keys?.auth || "" },
+      { onConflict: "endpoint" }
+    );
+  } catch {
+    // Silent background resync
+  }
+}
+
 export async function subscribeOrManagePush(openModal, closeModal, showToast) {
   if (!supabaseClient) return;
   if (!("Notification" in window) || !("PushManager" in window)) {
@@ -432,21 +452,44 @@ export async function subscribeOrManagePush(openModal, closeModal, showToast) {
     const reg = await navigator.serviceWorker.ready;
     const existing = await reg.pushManager.getSubscription();
     if (existing) {
+      let inDb = false;
+      try {
+        const { data } = await supabaseClient
+          .from("push_subscriptions")
+          .select("id")
+          .eq("endpoint", existing.endpoint)
+          .limit(1);
+        inDb = Array.isArray(data) && data.length > 0;
+      } catch {
+        inDb = false;
+      }
       openModal(
         "Notificaciones Push activas",
         `
         <div class="stack-form">
           <div class="ai-reason-box">
-            <strong>Estado:</strong> Suscrito en este dispositivo.<br>
-            • <strong>08:00</strong> Briefing diario + Resumen Crypto X<br>
-            • <strong>Cada 30 min</strong> Recordatorios de agenda y notas<br>
-            • <strong>Cada 6 h</strong> Radar de Chollos y Strava Coach
+            <strong>Estado:</strong> Suscrito en este dispositivo (${inDb ? "sincronizado con la nube" : "pendiente de sincronizar"}).<br>
+            • <strong>Mañana (~08:00) y Noche (~21:00)</strong> Resumen del día<br>
+            • <strong>Cada 20 min</strong> Recordatorios de agenda y avisos<br>
+            • <strong>Cada 6 h</strong> Alertas de producto multi-web y Strava
           </div>
-          <button id="resync-push-btn" class="btn btn-secondary btn-block" type="button">Refrescar suscripción</button>
+          <button id="test-local-push-btn" class="btn btn-primary btn-block" type="button">🧪 Probar notificación local</button>
+          <button id="resync-push-btn" class="btn btn-secondary btn-block" type="button">Refrescar suscripción en nube</button>
           <button id="disable-push-btn" class="btn btn-danger btn-block" type="button">Desactivar Push</button>
         </div>
         `
       );
+      document.getElementById("test-local-push-btn").addEventListener("click", async () => {
+        try {
+          await reg.showNotification("Gemelo Digital · Prueba", {
+            body: "Las notificaciones funcionan correctamente en este dispositivo.",
+            tag: "test-local-push"
+          });
+          showToast("Notificación de prueba enviada.");
+        } catch (err) {
+          showToast(`No se pudo mostrar: ${err.message || err}`);
+        }
+      });
       document.getElementById("resync-push-btn").addEventListener("click", async () => {
         const subJson = existing.toJSON();
         const { error } = await supabaseClient.from("push_subscriptions").upsert(

@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { STORAGE_KEYS, state } from "./config.js";
-import { initAuth, updatePushButtonState } from "./auth.js";
+import { autoResyncPushSubscription, initAuth, updatePushButtonState } from "./auth.js";
 import { checkCloudHealthBanner, initUiShell, loadHabitsAndMemory, switchTab } from "./ui.js";
 import { initChat, restoreSavedChat, sendToGemini, startNewChat, updateGreetingHeader } from "./chat.js";
 import { initVoice } from "./voice.js";
@@ -11,10 +11,10 @@ import {
   initAgenda,
   loadAgendaAndNotes,
   openAgendaEventModal,
-  openNoteModal,
+  openReminderModal,
   syncGoogleCalendarAuto
 } from "./agenda.js";
-import { initRunning, loadRunning, openManualRunModal } from "./running.js";
+import { initRunning, loadRunning } from "./running.js";
 import { initDeals, loadPrices, openPriceWatchModal } from "./deals.js";
 import { initCrypto, loadCryptoX } from "./crypto.js";
 
@@ -35,8 +35,6 @@ function hydrateOfflineCache() {
     if (Array.isArray(snap.events)) state.cachedEvents = snap.events;
     if (Array.isArray(snap.notes)) state.cachedNotes = snap.notes;
     if (Array.isArray(snap.plans)) state.cachedPlans = snap.plans;
-    if (Array.isArray(snap.habits)) state.cachedHabits = snap.habits;
-    if (Array.isArray(snap.habitLogs)) state.cachedHabitLogs = snap.habitLogs;
     if (Array.isArray(snap.memories)) state.cachedMemories = snap.memories;
     if (Array.isArray(snap.radars)) state.cachedRadars = snap.radars;
   } catch {
@@ -52,8 +50,6 @@ function saveOfflineCache() {
         events: (state.cachedEvents || []).slice(0, 60),
         notes: (state.cachedNotes || []).slice(0, 60),
         plans: (state.cachedPlans || []).slice(0, 15),
-        habits: (state.cachedHabits || []).slice(0, 20),
-        habitLogs: (state.cachedHabitLogs || []).slice(0, 60),
         memories: (state.cachedMemories || []).slice(0, 50),
         radars: (state.cachedRadars || []).slice(0, 20)
       })
@@ -90,11 +86,8 @@ state.hooks.onTopbarAction = (tabName) => {
   if (tabName === "voice") {
     startNewChat();
   } else if (tabName === "agenda") {
-    if (state.currentAgendaSubtab === "notes") openNoteModal(null);
-    else if (state.currentAgendaSubtab === "shopping") document.getElementById("shopping-quick-input")?.focus();
+    if (state.currentAgendaSubtab === "reminders") openReminderModal(null, state.selectedCalDate);
     else openAgendaEventModal(null, state.selectedCalDate);
-  } else if (tabName === "running") {
-    openManualRunModal();
   } else if (tabName === "prices") {
     openPriceWatchModal(null, null);
   } else if (tabName === "crypto") {
@@ -109,6 +102,7 @@ state.hooks.onAuthReady = () => {
   hydrateOfflineCache();
   refreshAllData();
   updatePushButtonState();
+  autoResyncPushSubscription();
   syncGoogleCalendarAuto({ silent: true });
   checkCloudHealthBanner();
 

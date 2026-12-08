@@ -2,7 +2,7 @@ name: Job Radar Crypto X Diario
 
 on:
   schedule:
-    - cron: "0 6,7 * * *"
+    - cron: "18 6,7,9 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -33,4 +33,5 @@ jobs:
           APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
-        run: python -m jobs.crypto_x_digest
+          FORCE_FLAG: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+        run: python -m jobs.crypto_x_digest $FORCE_FLAG

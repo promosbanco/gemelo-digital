@@ -1242,47 +1242,60 @@ body {
 .timeline-bar.is-run { background: var(--success); }
 .timeline-bar.is-task { background: var(--warning); }
 
-/* Tareas, Hábitos y Compra */
-.habits-compact-strip {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.habits-compact-strip::-webkit-scrollbar { display: none; }
-
-.habit-chip {
-  appearance: none;
-  border: none;
-  background: var(--bg-surface);
-  color: var(--text-primary);
+/* Agenda: Leyenda, Próximos 7 días y Recordatorios */
+.seg-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
   border-radius: var(--radius-pill);
-  padding: 6px 12px;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
 }
 
-.habit-chip.is-done {
-  background: var(--success-soft);
-  color: var(--success);
-  font-weight: 600;
-}
-
-.notes-top-row {
+.cal-legend {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cal-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.upcoming-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.reminder-composer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
 }
 
 .inline-quick-form {
   flex: 1;
   display: flex;
   gap: 8px;
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   padding: 5px 6px 5px 14px;
 }
@@ -1306,47 +1319,19 @@ body {
   min-width: 0;
 }
 
-.note-row input[type="checkbox"] {
-  width: 19px;
-  height: 19px;
+.note-row input[type="checkbox"],
+.rem-checkbox {
+  width: 20px;
+  height: 20px;
   accent-color: var(--accent);
-  margin-top: 2px;
+  margin-top: 1px;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
 .note-done {
   text-decoration: line-through;
   color: var(--text-muted);
-}
-
-.focus-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.focus-clock {
-  display: block;
-  font-size: 26px;
-  font-weight: 700;
-}
-
-.focus-controls {
-  display: flex;
-  gap: 8px;
-}
-
-.focus-select {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  border-radius: var(--radius-pill);
-  padding: 8px 12px;
-  font-family: inherit;
-  font-size: 13px;
 }
 
 /* Running */
@@ -1535,6 +1520,107 @@ body {
   justify-content: space-between;
   gap: 8px;
   margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.alert-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-add-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-radius: 12px;
+  padding: 9px 11px;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.alert-add-row input.alert-max-input {
+  flex: 0 0 78px;
+  text-align: center;
+}
+
+.alert-offers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.alert-offer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+}
+
+.alert-offer-row.is-target-hit {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+
+.alert-offer-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.alert-offer-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.alert-offer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.alert-offer-verdict {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.alert-offer-price {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.alert-offer-price strong {
+  display: block;
+  font-size: 14.5px;
+  color: var(--accent);
+}
+
+.alert-offer-price span {
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 /* Crypto X */
@@ -1556,8 +1642,27 @@ body {
 
 .prediction-card {
   background: var(--bg-elevated);
+  border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 11px 13px;
+  padding: 12px 13px;
+}
+
+.prediction-scenario {
+  margin-top: 7px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.42;
+  color: var(--text-primary);
+}
+
+.prediction-catalyst {
+  margin-top: 6px;
+  display: inline-block;
+  background: var(--bg-surface);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .details-block summary {

@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v6.1";
+const EDGE_VERSION = "v6.2";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -65,23 +65,17 @@ const MIGUEL_RUNNING_PROFILE = {
   ],
 };
 
-const CHOLLOMETRO_CATEGORY_SLUGS: Record<string, string> = {
-  electronica: "electronica",
-  tecnologia: "electronica",
-  informatica: "electronica",
-  telefonia: "telefonia",
-  moviles: "telefonia",
-  videojuegos: "videojuegos",
-  gaming: "videojuegos",
-  moda: "moda-y-accesorios",
-  deportes: "moda-y-accesorios",
-  zapatillas: "moda-y-accesorios",
-  viajes: "viajes-y-ocio",
-  ocio: "viajes-y-ocio",
-  hogar: "jardin-y-bricolaje",
-  jardin: "jardin-y-bricolaje",
-  bricolaje: "jardin-y-bricolaje",
-};
+const DEAL_ACCESSORY_KEYWORDS = [
+  "soporte", "patas", "peana", "mando", "funda", "protector", "cristal templado",
+  "correa", "cable", "adaptador", "cargador", "carcasa", "brazo", "tornillos",
+  "repuesto", "recambio", "vinilo", "estuche", "pie television", "base de escritorio",
+  "control remoto", "speaker", "altavoz de repuesto", "bolsa", "mochila",
+];
+
+const QUERY_STOPWORDS = new Set([
+  "de", "la", "el", "los", "las", "para", "con", "sin", "en", "por", "un", "una",
+  "pulgadas", "cm", "mm", "inch", "smart", "del", "al", "y", "o",
+]);
 
 const COINGECKO_IDS: Record<string, string> = {
   BTC: "bitcoin",
@@ -1006,7 +1000,6 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const { todayDate } = formatNowInTimezone(timezone);
   const startWindowIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
   const in14DaysIso = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
-  const habitLookbackDate = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
 
   const [
     agendaRes,
@@ -1017,8 +1010,6 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
     planRes,
     dealsRes,
     memoryRes,
-    habitsRes,
-    habitLogsRes,
     healthRes,
     cryptoDigestRes,
   ] = await Promise.all([
@@ -1068,19 +1059,6 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .order("updated_at", { ascending: false })
       .limit(25),
     supabase
-      .from("habits")
-      .select("id, name, target_per_week")
-      .eq("active", true)
-      .order("sort_order", { ascending: true })
-      .limit(12),
-    supabase
-      .from("habit_logs")
-      .select("habit_id, log_date")
-      .eq("completed", true)
-      .gte("log_date", habitLookbackDate)
-      .order("log_date", { ascending: false })
-      .limit(50),
-    supabase
       .from("health_daily_metrics")
       .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg")
       .order("metric_date", { ascending: false })
@@ -1110,18 +1088,12 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const upcomingEvents = allEvents.filter((ev) => String(ev.local_date) > todayDate);
 
   const rawNotes = (notesRes.data ?? []) as Array<Record<string, unknown>>;
-  const shoppingList = rawNotes
-    .filter((n) => Boolean(n.is_shopping))
-    .map((n) => ({ id: n.id, content: String(n.content || "").slice(0, 80) }));
   const pendingTasks = rawNotes
     .filter((n) => !n.is_shopping)
     .map((n) => ({
       id: n.id,
       content: String(n.content || "").slice(0, 120),
-      ...(n.priority && n.priority !== "normal" ? { priority: n.priority } : {}),
-      ...(n.project && n.project !== "personal" ? { project: n.project } : {}),
       ...(n.due_date ? { due_date: n.due_date } : {}),
-      ...(n.recurrence ? { recurrence: n.recurrence } : {}),
       ...(n.remind_at ? { remind_at: n.remind_at } : {}),
     }));
 
@@ -1136,28 +1108,6 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
     ...(r.avg_cadence ? { spm: r.avg_cadence } : {}),
     ...(r.rpe_notes ? { rpe: String(r.rpe_notes).slice(0, 100) } : {}),
   }));
-
-  const logsByHabit = new Map<string, string[]>();
-  if (!habitLogsRes.error) {
-    for (const lg of habitLogsRes.data ?? []) {
-      const hid = String(lg.habit_id);
-      const arr = logsByHabit.get(hid) ?? [];
-      arr.push(String(lg.log_date));
-      logsByHabit.set(hid, arr);
-    }
-  }
-
-  const habitsSummary = habitsRes.error
-    ? []
-    : (habitsRes.data ?? []).map((h) => {
-        const dates = logsByHabit.get(String(h.id)) ?? [];
-        return {
-          id: h.id,
-          name: h.name,
-          done_today: dates.includes(todayDate),
-          logs_7d: dates.length,
-        };
-      });
 
   const compactHealth = (healthRes.error ? [] : (healthRes.data ?? [])).map((m) => {
     const o: Record<string, unknown> = { date: m.metric_date };
@@ -1175,10 +1125,8 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   };
   if (todayEvents.length) out.today_events = todayEvents;
   if (upcomingEvents.length) out.upcoming_14d_events = upcomingEvents;
-  if (pendingTasks.length) out.pending_notes = pendingTasks;
-  if (shoppingList.length) out.shopping_list = shoppingList;
+  if (pendingTasks.length) out.pending_reminders = pendingTasks;
   if (!memoryRes.error && (memoryRes.data ?? []).length) out.twin_memory = memoryRes.data;
-  if (habitsSummary.length) out.habits_today = habitsSummary;
   if (compactHealth.length) out.recent_health_metrics = compactHealth;
   if ((pricesRes.data ?? []).length) {
     out.watched_deals = (pricesRes.data ?? []).map((p) => ({
@@ -1249,9 +1197,6 @@ const GEMINI_RESPONSE_SCHEMA = {
               "log_run",
               "save_memory",
               "delete_memory",
-              "shopping_item",
-              "complete_habit",
-              "create_habit",
             ],
           },
           event_id: { type: "STRING", description: "UUID del evento si pide editar o borrar una cita existente." },
@@ -1264,10 +1209,9 @@ const GEMINI_RESPONSE_SCHEMA = {
           event_date: { type: "STRING", description: "ISO-8601 con offset local (ej. 2026-12-05T17:30:00+01:00)." },
           duration_min: { type: "NUMBER" },
           notes: { type: "STRING" },
-          product_name: { type: "STRING", description: "Producto o categoría para vigilar en Chollómetro." },
+          product_name: { type: "STRING", description: "Producto personalizado para vigilar precios en todas las webs (Amazon, MediaMarkt, PcComponentes, Idealo, etc.)." },
           target_price: { type: "NUMBER", description: "Precio máximo opcional en €." },
           category: { type: "STRING" },
-          min_temp: { type: "NUMBER", description: "Temperatura mínima Chollómetro (default 100)." },
           store: { type: "STRING" },
           symbol: { type: "STRING" },
           condition: { type: "STRING", enum: ["above", "below", "signal"] },
@@ -1340,10 +1284,10 @@ async function askGeminiAssistant(params: {
     "",
     "Acciones disponibles:",
     "- 'agenda_event' / 'update_agenda_event' / 'delete_agenda_event' (usa 'id' exacto).",
-    "- 'inbox_note' (priority, due_date YYYY-MM-DD, project, recurrence, remind_date_local, remind_time_local).",
-    "- 'shopping_item' (`items`: string[]), 'complete_note' (`note_id`).",
+    "- 'inbox_note' (para recordatorios con remind_date_local, remind_time_local, due_date YYYY-MM-DD).",
+    "- 'complete_note' (`note_id`).",
     "- 'save_memory' (`topic`, `content`, `category`, `pinned`), 'delete_memory' (`memory_id`).",
-    "- 'complete_habit' / 'create_habit', 'price_radar', 'crypto_alert', 'running_rpe', 'log_run'.",
+    "- 'price_radar', 'crypto_alert', 'running_rpe', 'log_run'.",
     "- Si es solo consulta o charla, devuelve actions: [].",
   ].join("\n");
 
@@ -1471,50 +1415,12 @@ async function generateDailyBriefing(
 }
 
 // ============================================================================
-// RADAR MULTI-WEB DE CHOLLOS (13+ WEBS ESPAÑOLAS + SINÓNIMOS + ANÁLISIS IA)
+// RADAR MULTI-WEB DE PRODUCTOS (IDEALO + KELKOO + MEDIAMARKT VIA JINA)
 // ============================================================================
-interface DealFeedSpec {
-  url: string;
-  source: string;
-  category: string;
-  kind: "chollometro" | "editorial";
-}
-
-const MULTI_WEB_DEAL_FEEDS: DealFeedSpec[] = [
-  { url: "https://www.chollometro.com/rss/subiendo", source: "Chollómetro", category: "todas", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/nuevos", source: "Chollómetro", category: "todas", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/categorias/electronica", source: "Chollómetro", category: "electronica", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/categorias/telefonia", source: "Chollómetro", category: "telefonia", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/categorias/videojuegos", source: "Chollómetro", category: "videojuegos", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/categorias/moda-y-accesorios", source: "Chollómetro", category: "moda", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/categorias/viajes-y-ocio", source: "Chollómetro", category: "viajes", kind: "chollometro" },
-  { url: "https://www.chollometro.com/rss/categorias/hogar-y-jardin", source: "Chollómetro", category: "hogar", kind: "chollometro" },
-  { url: "https://www.blogdechollos.com/feed/", source: "Blogdechollos", category: "todas", kind: "editorial" },
-  { url: "https://www.ofertaman.com/feeds/posts/default?alt=rss", source: "Ofertaman", category: "electronica", kind: "editorial" },
-  { url: "https://www.cholloblog.com/feed/", source: "Cholloblog", category: "todas", kind: "editorial" },
-  { url: "https://www.ofertitas.es/feed/", source: "Ofertitas", category: "todas", kind: "editorial" },
-  { url: "https://www.compradiccion.com/feedburner.xml", source: "Compradicción", category: "todas", kind: "editorial" },
-  { url: "https://www.nolodejesescapar.com/feed/", source: "NoLoDejesEscapar", category: "todas", kind: "editorial" },
-  { url: "https://www.chollosdiarios.com/feed/", source: "ChollosDiarios", category: "todas", kind: "editorial" },
-  { url: "https://www.cazachollos.com/feed/", source: "CazaChollos", category: "todas", kind: "editorial" },
-  { url: "https://www.xataka.com/categoria/seleccion/rss2.xml", source: "Xataka Selección", category: "electronica", kind: "editorial" },
-  { url: "https://www.xatakahome.com/categoria/seleccion/rss2.xml", source: "Xataka Home", category: "hogar", kind: "editorial" },
-  { url: "https://www.applesfera.com/categoria/seleccion/rss2.xml", source: "Applesfera", category: "telefonia", kind: "editorial" },
-  { url: "https://www.vidaextra.com/categoria/seleccion/rss2.xml", source: "VidaExtra", category: "videojuegos", kind: "editorial" },
-  { url: "https://www.3djuegos.com/categoria/seleccion/rss2.xml", source: "3DJuegos", category: "videojuegos", kind: "editorial" },
-  { url: "https://www.directoalpaladar.com/categoria/seleccion/rss2.xml", source: "Directo al Paladar", category: "hogar", kind: "editorial" },
-];
-
-const KNOWN_DEAL_STORES = [
-  "Amazon", "MediaMarkt", "PcComponentes", "El Corte Inglés", "Miravia", "AliExpress",
-  "Decathlon", "Carrefour", "Fnac", "Nike", "Adidas", "Asics", "Lidl", "Leroy Merlin",
-  "Ikea", "Coolmod", "Samsung", "Apple", "Xiaomi", "Zalando", "Sprinter", "Deporvillage",
-];
-
 const DEAL_SYNONYMS: Record<string, string[]> = {
-  television: ["tv", "televisor", "smart", "oled", "qled", "miniled", "samsung", "lg", "hisense", "tcl", "philips", "sony", "pulgadas"],
-  tv: ["television", "televisor", "oled", "qled", "miniled", "smart"],
-  tele: ["television", "tv", "televisor", "oled", "qled"],
+  television: ["tv", "televisor", "oled", "qled", "qned", "miniled", "led", "uhd", "4k"],
+  tv: ["television", "televisor", "oled", "qled", "qned", "miniled", "led"],
+  tele: ["television", "tv", "televisor", "oled", "qled", "qned"],
   zapatillas: ["running", "nike", "asics", "adidas", "hoka", "brooks", "saucony", "pegasus", "novablast", "nimbus"],
   running: ["zapatillas", "garmin", "coros", "polar", "correr"],
   movil: ["smartphone", "iphone", "samsung", "galaxy", "xiaomi", "pixel", "realme", "poco"],
@@ -1536,41 +1442,9 @@ function tokenizeClean(str: string): string[] {
   return stripAccentsLower(str).match(/[a-z0-9]+/g)?.filter((t) => t.length >= 2) ?? [];
 }
 
-function expandQueryTokens(query: string): Set<string> {
-  const base = tokenizeClean(query);
-  const out = new Set<string>(base);
-  for (const tok of base) {
-    const syns = DEAL_SYNONYMS[tok];
-    if (syns) {
-      for (const s of syns) {
-        for (const sub of tokenizeClean(s)) out.add(sub);
-      }
-    }
-  }
-  return out;
-}
-
-function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
-    .trim();
-}
-
-function extractTag(block: string, tag: string): string {
-  const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i");
-  const m = block.match(re);
-  return m ? decodeXmlEntities(m[1]) : "";
-}
-
-function parsePriceToNumber(raw: string | null): number | null {
+function parsePriceToNumber(raw: string | null | undefined): number | null {
   if (!raw) return null;
-  const m = raw.replace(/\xa0/g, " ").match(/(\d[\d.,]*)/);
+  const m = String(raw).replace(/\xa0/g, " ").match(/(\d[\d.,]*)/);
   if (!m) return null;
   let token = m[1];
   if (token.includes(",") && token.includes(".")) {
@@ -1584,386 +1458,279 @@ function parsePriceToNumber(raw: string | null): number | null {
   return Number.isFinite(num) && num > 0 && num < 500000 ? Math.round(num * 100) / 100 : null;
 }
 
-function extractPriceFromText(text: string): { price: number | null; priceText: string | null } {
-  const clean = decodeXmlEntities(text.replace(/<[^>]+>/g, " "));
-  const re = /(?:por|desde|solo|a|precio|ahora)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)\b/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(clean)) !== null) {
-    const val = parsePriceToNumber(match[1]);
-    if (val !== null && val >= 1) {
-      const txt = Number.isInteger(val) ? `${val} €` : `${val.toFixed(2)} €`;
-      return { price: val, priceText: txt };
-    }
-  }
-  return { price: null, priceText: null };
+function formatEuroPrice(price: number | null): string | null {
+  if (price === null || !Number.isFinite(price)) return null;
+  return Number.isInteger(price) ? `${price} €` : `${price.toFixed(2)} €`;
 }
 
-function detectStoreFromText(text: string): string | null {
-  const low = stripAccentsLower(text);
-  for (const st of KNOWN_DEAL_STORES) {
-    if (low.includes(stripAccentsLower(st))) return st;
+function stableDealGuid(sourceSite: string, url: string, title: string, price: number | null): string {
+  const base = `${sourceSite}|${url.split("?")[0]}|${stripAccentsLower(title).slice(0, 60)}|${price ?? ""}`;
+  let h = 2166136261;
+  for (let i = 0; i < base.length; i++) {
+    h ^= base.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return null;
+  return `web_${sourceSite.toLowerCase().replace(/[^a-z0-9]/g, "")}_${(h >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-function parseChollometroRss(xml: string): ChollometroDeal[] {
-  const items: ChollometroDeal[] = [];
-  const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
-
-  for (const rawItem of itemMatches) {
-    const rawTitle = extractTag(rawItem, "title");
-    const link = extractTag(rawItem, "link");
-    const guid = (extractTag(rawItem, "guid") || link).trim();
-    if (!rawTitle || !link) continue;
-
-    let temp = 0;
-    let cleanTitle = rawTitle;
-    const tempMatch = rawTitle.match(/^(-?\d+)\s*°\s*-\s*(.+)$/);
-    if (tempMatch) {
-      temp = Number(tempMatch[1]) || 0;
-      cleanTitle = tempMatch[2].trim();
-    }
-
-    const merchantMatch = rawItem.match(/<pepper:merchant\b([^>]*)\/?\s*>/i);
-    let store: string | null = null;
-    let priceText: string | null = null;
-    if (merchantMatch) {
-      const attrs = merchantMatch[1];
-      const nameM = attrs.match(/\bname="([^"]*)"/i);
-      const priceM = attrs.match(/\bprice="([^"]*)"/i);
-      if (nameM) store = decodeXmlEntities(nameM[1]) || null;
-      if (priceM) priceText = decodeXmlEntities(priceM[1]) || null;
-    }
-
-    const category = extractTag(rawItem, "category") || null;
-    const pubDate = extractTag(rawItem, "pubDate") || null;
-    const thumbMatch = rawItem.match(/<media:thumbnail[^>]*\burl="([^"]+)"/i);
-    const imageUrl = thumbMatch ? decodeXmlEntities(thumbMatch[1]) : null;
-    let priceNum = parsePriceToNumber(priceText);
-    if (priceNum === null) {
-      const ext = extractPriceFromText(cleanTitle);
-      if (ext.price !== null) {
-        priceNum = ext.price;
-        if (!priceText) priceText = ext.priceText;
-      }
-    }
-
-    let publishedIso: string | null = null;
-    if (pubDate) {
-      const ts = Date.parse(pubDate);
-      if (!Number.isNaN(ts)) publishedIso = new Date(ts).toISOString();
-    }
-
-    items.push({
-      guid,
-      title: cleanTitle,
-      link,
-      price: priceNum,
-      price_text: priceText,
-      store: store ? `${store} · Chollómetro` : "Chollómetro",
-      source_site: "Chollómetro",
-      is_editorial: false,
-      category,
-      temperature: temp,
-      image_url: imageUrl,
-      published_at: publishedIso,
+async function fetchJinaMarkdown(targetUrl: string, timeoutMs = 8000): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
+      signal: ctrl.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 GemeloDigital/6.2",
+        "Accept-Language": "es-ES,es;q=0.9",
+      },
     });
+    if (!res.ok) return "";
+    return await res.text();
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
   }
-  return items;
 }
 
-function parseGenericDealFeed(xml: string, sourceName: string, defaultCategory: string): ChollometroDeal[] {
-  const items: ChollometroDeal[] = [];
-  const rssBlocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
-  const atomBlocks = rssBlocks.length === 0 ? (xml.match(/<entry\b[\s\S]*?<\/entry>/gi) ?? []) : [];
-  const blocks = rssBlocks.length > 0 ? rssBlocks : atomBlocks;
-  const isAtom = rssBlocks.length === 0;
-
-  for (const raw of blocks) {
-    const title = extractTag(raw, "title");
-    let link = "";
-    if (isAtom) {
-      const altMatch = raw.match(/<link[^>]+rel=["']alternate["'][^>]+href=["']([^"']+)["']/i) ||
-        raw.match(/<link[^>]+href=["']([^"']+)["']/i);
-      link = altMatch ? decodeXmlEntities(altMatch[1]) : extractTag(raw, "link");
-    } else {
-      link = extractTag(raw, "link");
-    }
-    const guidRaw = extractTag(raw, isAtom ? "id" : "guid") || link;
-    if (!title || !link) continue;
-
-    const descRaw = extractTag(raw, "content:encoded") || extractTag(raw, "content") || extractTag(raw, "description") || extractTag(raw, "summary");
-    const pubDate = extractTag(raw, isAtom ? "published" : "pubDate") || extractTag(raw, "updated") || null;
-    const cat = extractTag(raw, "category") || (defaultCategory !== "todas" ? defaultCategory : null);
-
-    let imageUrl: string | null = null;
-    const mediaM = raw.match(/<(?:media:thumbnail|media:content|enclosure)[^>]+url=["']([^"']+)["']/i);
-    if (mediaM) {
-      imageUrl = decodeXmlEntities(mediaM[1]);
-    } else if (descRaw) {
-      const imgM = descRaw.match(/<img[^>]+src=["']([^"']+)["']/i);
-      if (imgM) imageUrl = decodeXmlEntities(imgM[1]);
-    }
-
-    const { price, priceText } = extractPriceFromText(`${title} ${descRaw.slice(0, 400)}`);
-    const detectedStore = detectStoreFromText(`${title} ${descRaw.slice(0, 300)}`);
-    const storeLabel = detectedStore ? `${detectedStore} · ${sourceName}` : sourceName;
-
-    let publishedIso: string | null = null;
-    if (pubDate) {
-      const ts = Date.parse(pubDate);
-      if (!Number.isNaN(ts)) publishedIso = new Date(ts).toISOString();
-    }
-
-    const low = stripAccentsLower(title);
-    const score = /(minimo|chollazo|descuentazo|mitad de precio|50%|60%|70%)/.test(low) ? 120 : 95;
-
-    items.push({
-      guid: `${sourceName.toLowerCase()}:${guidRaw.trim()}`,
+function parseIdealoSearchMarkdown(md: string): ChollometroDeal[] {
+  if (!md) return [];
+  const out: ChollometroDeal[] = [];
+  const re = /!\[Image \d+:\s*([^\]]+)\]\((https:\/\/cdn\.idealo\.com\/folder\/Product\/\d+\/\d+\/(\d+)\/[^)]+\/([^/)]+)\.jpg)\)([\s\S]{0,450}?desde\s+([\d.,]+)\s*€)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(md)) !== null) {
+    const title = m[1].trim();
+    const imageUrl = m[2].trim();
+    const prodId = m[3];
+    const slug = m[4];
+    const snippet = m[5];
+    const price = parsePriceToNumber(m[6]);
+    if (!title || price === null) continue;
+    const offersM = snippet.match(/(\d+)\s+ofertas/i);
+    const offersTxt = offersM ? `Idealo (${offersM[1]} tiendas)` : "Idealo España";
+    const link = `https://www.idealo.es/precios/${prodId}/${slug}.html`;
+    out.push({
+      guid: stableDealGuid("idealo", link, title, price),
       title,
       link,
       price,
-      price_text: priceText,
-      store: storeLabel,
-      source_site: sourceName,
+      price_text: formatEuroPrice(price),
+      store: offersTxt,
+      source_site: offersTxt,
       is_editorial: true,
-      category: cat,
-      temperature: score,
+      category: "producto",
+      temperature: 100,
       image_url: imageUrl,
-      published_at: publishedIso,
+      published_at: new Date().toISOString(),
     });
   }
-  return items;
+  return out;
 }
 
-async function fetchMultiWebDeals(
-  categories: string[],
-  includeAll = false,
-  maxFeeds = 10,
-): Promise<{
-  deals: ChollometroDeal[];
-  sourcesScanned: string[];
-}> {
-  const catSet = new Set(categories.map((c) => c.toLowerCase().trim()).filter(Boolean));
-  const prioritized = MULTI_WEB_DEAL_FEEDS.filter((f) => {
-    if (includeAll || catSet.size === 0) return true;
-    if (f.category === "todas") return true;
-    return catSet.has(f.category);
-  }).slice(0, maxFeeds);
+function parseKelkooSearchMarkdown(md: string): ChollometroDeal[] {
+  if (!md) return [];
+  const out: ChollometroDeal[] = [];
+  const re = /\[!\[Image \d+:\s*([^\]]+)\]\(([^)]+)\)\s+([\s\S]{0,420}?)\]\((https?:\/\/[^)]+)\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(md)) !== null) {
+    const title = m[1].trim();
+    const imageUrl = m[2].trim();
+    const body = m[3];
+    const link = m[4].trim();
+    const storeM = body.match(/Vendido por \*\*([^*]+)\*\*/i);
+    const priceM = body.match(/(\d[\d.,]*)\s*€/);
+    if (!title || !storeM || !priceM) continue;
+    const store = storeM[1].trim();
+    const price = parsePriceToNumber(priceM[1]);
+    if (price === null) continue;
+    out.push({
+      guid: stableDealGuid(store, link, title, price),
+      title,
+      link,
+      price,
+      price_text: formatEuroPrice(price),
+      store,
+      source_site: store,
+      is_editorial: true,
+      category: "producto",
+      temperature: 100,
+      image_url: imageUrl,
+      published_at: new Date().toISOString(),
+    });
+  }
+  return out;
+}
 
-  const sourcesOk = new Set<string>();
-  const results = await Promise.allSettled(
-    prioritized.map(async (feed) => {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 3200);
-      try {
-        const res = await fetch(feed.url, {
-          signal: ctrl.signal,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
-          },
-        });
-        if (!res.ok) return [] as ChollometroDeal[];
-        const xml = await res.text();
-        const parsed = feed.kind === "chollometro"
-          ? parseChollometroRss(xml)
-          : parseGenericDealFeed(xml, feed.source, feed.category);
-        if (parsed.length > 0) sourcesOk.add(feed.source);
-        return parsed;
-      } catch {
-        return [] as ChollometroDeal[];
-      } finally {
-        clearTimeout(timer);
+function parseMediaMarktSearchMarkdown(md: string): ChollometroDeal[] {
+  if (!md) return [];
+  const out: ChollometroDeal[] = [];
+  const re = /###\s*\[([^\]]+)\]\((https:\/\/www\.mediamarkt\.es\/es\/product\/[^)]+\.html)\)([\s\S]{0,1800}?IVA incl\.)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(md)) !== null) {
+    const title = m[1].trim();
+    const link = m[2].trim();
+    const block = m[3];
+    const priceMatches = Array.from(block.matchAll(/(\d{1,5}(?:[.,]\d{2})?),?[–-]?\s*€/g));
+    if (priceMatches.length === 0) continue;
+    const lastPriceRaw = priceMatches[priceMatches.length - 1][1];
+    const price = parsePriceToNumber(lastPriceRaw);
+    if (price === null) continue;
+    const imgM = block.match(/https:\/\/assets\.mmsrg\.com\/isr\/[^\s)"']+/i);
+    out.push({
+      guid: stableDealGuid("mediamarkt", link, title, price),
+      title,
+      link,
+      price,
+      price_text: formatEuroPrice(price),
+      store: "MediaMarkt",
+      source_site: "MediaMarkt",
+      is_editorial: true,
+      category: "producto",
+      temperature: 100,
+      image_url: imgM ? imgM[0] : null,
+      published_at: new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+function filterAndRankProductOffers(rawOffers: ChollometroDeal[], query: string): ChollometroDeal[] {
+  const qNorm = stripAccentsLower(query);
+  const qTokens = tokenizeClean(query).filter((t) => !QUERY_STOPWORDS.has(t));
+  const numericTokens = qTokens.filter((t) => /^\d+$/.test(t));
+  const wordTokens = qTokens.filter((t) => !/^\d+$/.test(t));
+  const queryWantsAccessory = DEAL_ACCESSORY_KEYWORDS.some((kw) => qNorm.includes(kw));
+
+  const scored: Array<{ deal: ChollometroDeal; score: number }> = [];
+  const dedupKeys = new Set<string>();
+
+  for (const deal of rawOffers) {
+    if (!deal.price || deal.price <= 0) continue;
+    const tNorm = stripAccentsLower(deal.title);
+
+    if (!queryWantsAccessory && DEAL_ACCESSORY_KEYWORDS.some((kw) => tNorm.includes(kw))) {
+      continue;
+    }
+    if (/\breacondicionado\b|\bseminuevo\b|\busado\b/i.test(tNorm) && !/\breacondicionado\b|\bseminuevo\b/i.test(qNorm)) {
+      continue;
+    }
+
+    const titleTokens = new Set(tokenizeClean(deal.title));
+    if (numericTokens.length > 0 && !numericTokens.every((num) => tNorm.includes(num))) {
+      continue;
+    }
+
+    let wordHits = 0;
+    let synHits = 0;
+    for (const wt of wordTokens) {
+      if (titleTokens.has(wt) || (wt.length >= 4 && tNorm.includes(wt))) {
+        wordHits += 1;
+      } else {
+        const syns = DEAL_SYNONYMS[wt] ?? [];
+        if (syns.some((s) => titleTokens.has(s) || tNorm.includes(s))) {
+          synHits += 1;
+        }
       }
-    }),
-  );
+    }
 
-  const dedup = new Map<string, ChollometroDeal>();
-  for (const r of results) {
-    if (r.status !== "fulfilled") continue;
-    for (const deal of r.value) {
-      const existing = dedup.get(deal.guid);
-      if (!existing || deal.temperature > existing.temperature) {
-        dedup.set(deal.guid, deal);
+    const totalWordMatches = wordHits + synHits;
+    const minWordMatches = wordTokens.length <= 1 ? wordTokens.length : Math.max(1, Math.ceil(wordTokens.length * 0.6));
+    if (wordTokens.length > 0 && ((wordHits === 0 && synHits === 0) || totalWordMatches < minWordMatches)) {
+      continue;
+    }
+
+    const titleKey = tokenizeClean(deal.title).slice(0, 5).join("_");
+    const storeKey = stripAccentsLower(deal.store || "").split(".")[0];
+    const dedupKey = `${titleKey}|${storeKey}|${Math.round(deal.price)}`;
+    if (dedupKeys.has(dedupKey)) continue;
+    dedupKeys.add(dedupKey);
+
+    let score = wordHits * 30 + synHits * 15 + numericTokens.length * 25;
+    if (tNorm.includes(qNorm)) score += 40;
+    scored.push({ deal, score });
+  }
+
+  if (scored.length >= 3) {
+    const pricesSorted = scored.map((s) => s.deal.price!).sort((a, b) => a - b);
+    const median = pricesSorted[Math.floor(pricesSorted.length / 2)];
+    if (median >= 150) {
+      const floor = median * 0.22;
+      for (let i = scored.length - 1; i >= 0; i--) {
+        if ((scored[i].deal.price ?? 0) < floor) scored.splice(i, 1);
       }
     }
   }
-  const sorted = Array.from(dedup.values()).sort((a, b) => {
-    if (b.temperature !== a.temperature) return b.temperature - a.temperature;
-    return String(b.published_at || "").localeCompare(String(a.published_at || ""));
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.deal.price ?? 999999) - (b.deal.price ?? 999999);
   });
-  return { deals: sorted, sourcesScanned: Array.from(sourcesOk).sort() };
+  return scored.slice(0, 12).map((s) => s.deal);
+}
+
+async function fetchOffersAcrossWebs(query: string): Promise<{
+  offers: ChollometroDeal[];
+  sourcesScanned: string[];
+}> {
+  const qEnc = encodeURIComponent(query.trim());
+  const qPlus = encodeURIComponent(query.trim()).replace(/%20/g, "+");
+  const [idealoMd, kelkooMd, mmMd] = await Promise.all([
+    fetchJinaMarkdown(`https://www.idealo.es/resultados.html?q=${qEnc}`, 8000),
+    fetchJinaMarkdown(`https://www.kelkoo.es/ss-${qPlus}.html`, 8000),
+    fetchJinaMarkdown(`https://www.mediamarkt.es/es/search.html?query=${qEnc}`, 8000),
+  ]);
+
+  const raw: ChollometroDeal[] = [
+    ...parseIdealoSearchMarkdown(idealoMd),
+    ...parseKelkooSearchMarkdown(kelkooMd),
+    ...parseMediaMarktSearchMarkdown(mmMd),
+  ];
+
+  const sourcesScanned: string[] = [];
+  if (idealoMd) sourcesScanned.push("Idealo.es (multi-tienda)");
+  if (kelkooMd) sourcesScanned.push("Kelkoo (Amazon, PcComponentes, MediaMarkt, LG...)");
+  if (mmMd) sourcesScanned.push("MediaMarkt.es");
+
+  const filtered = filterAndRankProductOffers(raw, query);
+  return { offers: filtered, sourcesScanned };
 }
 
 function parseWatchMetadata(row: Record<string, unknown>): {
   id: string;
   query: string;
-  category: string;
   max_price: number | null;
-  min_temp: number;
 } {
-  let category = typeof row.category === "string" && row.category.trim() ? row.category.trim() : "todas";
-  let minTemp = Number.isFinite(Number(row.min_temp)) ? Number(row.min_temp) : 100;
-  const storeRaw = typeof row.store === "string" ? row.store : "";
-  if (storeRaw.startsWith("chollometro:")) {
-    const [catPart, tempPart] = storeRaw.replace("chollometro:", "").split("|");
-    if (catPart && category === "todas") category = catPart;
-    if (tempPart && !row.min_temp) minTemp = Number(tempPart) || 100;
-  }
   const rawTarget = Number(row.target_price);
   const maxPrice = Number.isFinite(rawTarget) && rawTarget > 0 && rawTarget < 90000 ? rawTarget : null;
   return {
     id: String(row.id || ""),
     query: String(row.product_name || "").trim(),
-    category,
     max_price: maxPrice,
-    min_temp: minTemp,
   };
 }
 
-interface ScoredDeal {
-  deal: ChollometroDeal;
-  watchId: string;
-  score: number;
-}
-
-function scoreDealsDeterministically(
-  rawDeals: ChollometroDeal[],
-  watches: Array<{ id: string; query: string; category: string; max_price: number | null; min_temp: number }>,
-  browseHot: boolean,
-): ScoredDeal[] {
-  const results: ScoredDeal[] = [];
-  const seen = new Set<string>();
-
-  if (browseHot) {
-    const targetCat = stripAccentsLower(watches[0]?.category || "todas");
-    for (const deal of rawDeals) {
-      if (targetCat && targetCat !== "todas") {
-        const hayCat = stripAccentsLower(`${deal.category || ""} ${deal.title} ${deal.source_site}`);
-        const catTokens = expandQueryTokens(targetCat);
-        const catMatch = Array.from(catTokens).some((t) => hayCat.includes(t));
-        if (!catMatch) continue;
-      }
-      if (seen.has(deal.guid)) continue;
-      seen.add(deal.guid);
-      const ageHours = deal.published_at
-        ? Math.max(0, (Date.now() - Date.parse(deal.published_at)) / 3600000)
-        : 24;
-      const freshnessBoost = Math.max(0, 24 - Math.min(24, ageHours));
-      const score = (deal.temperature || 50) + freshnessBoost;
-      results.push({ deal, watchId: watches[0]?.id || "browse", score });
-    }
-    results.sort((a, b) => b.score - a.score);
-    return results.slice(0, 20);
-  }
-
-  for (const w of watches) {
-    const cleanQuery = stripAccentsLower(w.query);
-    const baseTokens = tokenizeClean(w.query);
-    const expandedTokens = expandQueryTokens(w.query);
-
-    for (const deal of rawDeals) {
-      if (w.max_price && deal.price && deal.price > w.max_price) continue;
-      const hayNorm = stripAccentsLower(`${deal.title} ${deal.category || ""} ${deal.store || ""}`);
-      const hayTokens = new Set(tokenizeClean(hayNorm));
-
-      let score = 0;
-      if (cleanQuery.length >= 3 && hayNorm.includes(cleanQuery)) {
-        score += 120;
-      }
-      let baseHits = 0;
-      for (const tok of baseTokens) {
-        if (hayTokens.has(tok) || (tok.length >= 4 && hayNorm.includes(tok))) {
-          baseHits += 1;
-          score += 28;
-        }
-      }
-      let synHits = 0;
-      for (const tok of expandedTokens) {
-        if (!baseTokens.includes(tok) && hayTokens.has(tok)) {
-          synHits += 1;
-          score += 10;
-        }
-      }
-
-      const minRequiredBase = baseTokens.length <= 1 ? 1 : Math.min(2, baseTokens.length);
-      const matched = score >= 120 || baseHits >= minRequiredBase || (baseHits >= 1 && synHits >= 1);
-      if (!matched) continue;
-
-      if (w.category && w.category !== "todas" && deal.category) {
-        if (stripAccentsLower(deal.category).includes(stripAccentsLower(w.category))) {
-          score += 10;
-        }
-      }
-      score += Math.min(35, Math.max(0, Number(deal.temperature || 0)) / 15);
-      if (seen.has(deal.guid)) continue;
-      seen.add(deal.guid);
-      results.push({ deal, watchId: w.id, score });
-    }
-  }
-
-  results.sort((a, b) => b.score - a.score);
-  return results.slice(0, 20);
-}
-
-function dbRowToChollometroDeal(row: Record<string, unknown>): ChollometroDeal {
-  const storeStr = String(row.store || "");
-  const sourceSite = storeStr.includes("·")
-    ? storeStr.split("·").pop()!.trim()
-    : (storeStr || "Web");
-  const isChollo = /choll[oó]metro/i.test(storeStr);
-  return {
-    guid: String(row.external_guid || row.url || row.id || ""),
-    title: String(row.title || ""),
-    link: String(row.url || ""),
-    price: row.price !== null && row.price !== undefined ? Number(row.price) : null,
-    price_text: row.price_text ? String(row.price_text) : null,
-    store: storeStr || null,
-    source_site: sourceSite,
-    is_editorial: !isChollo,
-    category: row.category ? String(row.category) : null,
-    temperature: Number(row.temperature || 0),
-    image_url: row.image_url ? String(row.image_url) : null,
-    published_at: row.published_at ? String(row.published_at) : (row.found_at ? String(row.found_at) : null),
-  };
-}
-
-async function scanDealsWithChollometro(params: {
+async function searchProductAcrossWebs(params: {
   supabase: SupabaseClient;
   geminiApiKey: string;
   query?: string;
-  category?: string;
+  radar_id?: string;
   max_price?: number | null;
-  min_temp?: number;
-  browse_hot?: boolean;
-  force_live?: boolean;
 }): Promise<Record<string, unknown>> {
-  let watches: Array<{ id: string; query: string; category: string; max_price: number | null; min_temp: number }> = [];
+  let watches: Array<{ id: string; query: string; max_price: number | null }> = [];
 
-  if (params.browse_hot) {
-    const cat = (params.category || "todas").trim();
+  if (params.query && params.query.trim()) {
     watches = [{
-      id: "browse",
-      query: cat === "todas" ? "Top chollos más calientes hoy en España" : `Mejores chollos de ${cat}`,
-      category: cat,
-      max_price: null,
-      min_temp: 60,
-    }];
-  } else if (params.query && params.query.trim()) {
-    watches = [{
-      id: "instant",
+      id: params.radar_id?.trim() || "instant",
       query: params.query.trim(),
-      category: (params.category || "todas").trim(),
       max_price: params.max_price && params.max_price > 0 ? Number(params.max_price) : null,
-      min_temp: Number.isFinite(Number(params.min_temp)) ? Number(params.min_temp) : 50,
     }];
   } else {
     const { data: rows, error } = await params.supabase
       .from("price_radar")
       .select("*")
       .eq("active", true)
-      .limit(15);
+      .order("product_name", { ascending: true })
+      .limit(8);
     if (error) throw error;
     watches = (rows ?? []).map((r) => parseWatchMetadata(r as Record<string, unknown>)).filter((w) => w.query);
   }
@@ -1974,242 +1741,159 @@ async function scanDealsWithChollometro(params: {
       scanned_total: 0,
       sources_scanned: [],
       deals: [],
-      tips: ["Añade un producto o categoría para rastrear, o toca cualquier categoría de arriba para ver los chollos de hoy."],
+      tips: ["Añade el producto que quieras vigilar (por ejemplo «Televisión 65 pulgadas LG») para buscarlo en todas las webs."],
     };
   }
 
-  // CAPA 1: Búsqueda instantánea determinista sobre índice en Supabase (deal_findings)
-  let dbDeals: ChollometroDeal[] = [];
-  let newestFoundAtMs = 0;
-  try {
-    const { data: cachedRows } = await params.supabase
-      .from("deal_findings")
-      .select("*")
-      .order("found_at", { ascending: false })
-      .limit(250);
-    if (Array.isArray(cachedRows) && cachedRows.length > 0) {
-      dbDeals = cachedRows.map((r) => dbRowToChollometroDeal(r as Record<string, unknown>));
-      const ts = Date.parse(String(cachedRows[0].found_at || ""));
-      if (!Number.isNaN(ts)) newestFoundAtMs = ts;
-    }
-  } catch {
-    dbDeals = [];
-  }
-
-  let scored = scoreDealsDeterministically(dbDeals, watches, Boolean(params.browse_hot));
-  const cacheAgeMin = newestFoundAtMs ? (Date.now() - newestFoundAtMs) / 60000 : 9999;
-  const needLiveFetch =
-    Boolean(params.force_live) ||
-    dbDeals.length === 0 ||
-    (Boolean(params.browse_hot) && (cacheAgeMin > 30 || scored.length < 6)) ||
-    (!params.browse_hot && scored.length < 4);
-
-  let rawDeals = dbDeals;
-  let sourcesScanned = Array.from(new Set(dbDeals.map((d) => d.source_site).filter(Boolean))).sort();
-  let cacheOnly = !needLiveFetch;
-
-  if (needLiveFetch) {
-    const categoriesToFetch = watches.map((w) => w.category).filter((c) => c && c !== "todas");
-    const live = await fetchMultiWebDeals(categoriesToFetch, categoriesToFetch.length === 0, 10);
-    const mergedMap = new Map<string, ChollometroDeal>();
-    for (const d of live.deals) mergedMap.set(d.guid, d);
-    for (const d of dbDeals) {
-      if (!mergedMap.has(d.guid)) mergedMap.set(d.guid, d);
-    }
-    rawDeals = Array.from(mergedMap.values());
-    if (live.sourcesScanned.length > 0) {
-      sourcesScanned = live.sourcesScanned;
-      cacheOnly = false;
-    }
-
-    // Cachear en deal_findings los más recientes en background/best-effort
-    if (live.deals.length > 0) {
-      const nowIso = new Date().toISOString();
-      const toCache = live.deals.slice(0, 35).map((d) => ({
-        radar_id: null,
-        external_guid: d.guid,
-        title: d.title,
-        price: d.price,
-        price_text: d.price_text,
-        store: d.store,
-        category: d.category,
-        temperature: d.temperature,
-        url: d.link,
-        image_url: d.image_url,
-        ai_verdict: `Detectado en ${d.source_site}${d.price_text ? ` · ${d.price_text}` : ""}`,
-        is_hot: Boolean(d.temperature >= 140 || (d.is_editorial && d.temperature >= 120)),
-        published_at: d.published_at,
-        found_at: nowIso,
-      }));
-      try {
-        await params.supabase.from("deal_findings").upsert(toCache, { onConflict: "external_guid", ignoreDuplicates: true });
-      } catch {
-        // Ignore if table doesn't exist yet
-      }
-    }
-
-    scored = scoreDealsDeterministically(rawDeals, watches, Boolean(params.browse_hot));
-  }
-
-  const topDeals = scored.slice(0, params.browse_hot ? 12 : 8);
-
-  // CAPA 2: Enriquecimiento IA opcional (máx 8-12 items, límite amplio de tokens y fallback silencioso)
+  const allSources = new Set<string>();
+  const allMatchedDeals: Array<Record<string, unknown>> = [];
   let marketSummary = "";
   let suggestedMaxPrice: number | null = null;
-  let tips: string[] = [];
   let modelUsed = "";
   let aiDegraded = false;
-  const aiByIdx = new Map<number, { deal_rating?: string; typical_price_est?: string; ai_verdict?: string }>();
+  const nowIso = new Date().toISOString();
 
-  if (topDeals.length > 0 || Boolean(params.query)) {
-    const compactForAi = topDeals.map((item, idx) => ({
-      idx,
-      title: item.deal.title.slice(0, 110),
-      price: item.deal.price_text || (item.deal.price ? `${item.deal.price} €` : null),
-      store: item.deal.store,
-      temp: item.deal.temperature,
-    }));
+  for (const watch of watches) {
+    const { offers, sourcesScanned } = await fetchOffersAcrossWebs(watch.query);
+    for (const s of sourcesScanned) allSources.add(s);
 
-    const aiSchema = {
-      type: "OBJECT",
-      properties: {
-        market_summary: {
-          type: "STRING",
-          description: "Resumen corto en español (1-2 frases): rango de precio normal en España y si merece la pena.",
-        },
-        suggested_max_price: {
-          type: "NUMBER",
-          description: "Precio objetivo recomendado en € para crear alerta.",
-        },
-        verdicts: {
-          type: "ARRAY",
-          items: {
-            type: "OBJECT",
-            properties: {
-              idx: { type: "NUMBER" },
-              deal_rating: { type: "STRING", enum: ["chollazo", "buen_precio", "correcto"] },
-              typical_price_est: { type: "STRING" },
-              ai_verdict: { type: "STRING" },
+    const topOffers = offers.slice(0, watches.length === 1 ? 10 : 5);
+    const aiByIdx = new Map<number, { deal_rating?: string; ai_verdict?: string }>();
+
+    if (watches.length === 1 && topOffers.length > 0) {
+      const compactForAi = topOffers.map((d, idx) => ({
+        idx,
+        title: d.title.slice(0, 100),
+        price: d.price_text,
+        store: d.store,
+      }));
+      const aiSchema = {
+        type: "OBJECT",
+        properties: {
+          market_summary: {
+            type: "STRING",
+            description: "1-2 frases cortas en español indicando el precio mínimo actual encontrado, rango habitual y si conviene comprar ya.",
+          },
+          suggested_max_price: { type: "NUMBER" },
+          verdicts: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                idx: { type: "NUMBER" },
+                deal_rating: { type: "STRING", enum: ["chollazo", "buen_precio", "correcto"] },
+                ai_verdict: { type: "STRING" },
+              },
+              required: ["idx", "deal_rating", "ai_verdict"],
             },
-            required: ["idx", "deal_rating", "ai_verdict"],
           },
         },
-        tips: {
-          type: "ARRAY",
-          items: { type: "STRING" },
-        },
-      },
-      required: ["market_summary", "verdicts"],
-    };
+        required: ["market_summary", "verdicts"],
+      };
 
-    const prompt = topDeals.length > 0
-      ? [
-          params.browse_hot
-            ? `Resume brevemente los mejores chollos de (${watches[0].query}) y evalúa cada idx en 1 frase corta.`
-            : `Evalúa estas ofertas encontradas para "${watches.map((w) => w.query).join(", ")}" y da rango normal en España.`,
-          JSON.stringify(compactForAi),
-        ].join("\n")
-      : `El usuario busca "${watches[0].query}" en España y hoy no hubo coincidencias exactas en RSS. Indica en 1-2 frases el rango habitual de precio y un suggested_max_price razonable en €.`;
-
-    try {
-      const { data: aiResult, modelUsed: used } = await callGeminiStructured<{
-        market_summary?: string;
-        suggested_max_price?: number;
-        verdicts?: Array<{ idx: number; deal_rating?: string; typical_price_est?: string; ai_verdict?: string }>;
-        tips?: string[];
-      }>({
-        geminiApiKey: params.geminiApiKey,
-        systemPrompt: "Analista de precios en España. Responde conciso en JSON válido sin alargar textos.",
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        schema: aiSchema,
-        models: GEMINI_FAST_MODELS,
-        temperature: 0.15,
-        maxOutputTokens: 2500,
-        timeoutMs: 7000,
-      });
-      marketSummary = aiResult.market_summary || "";
-      suggestedMaxPrice = aiResult.suggested_max_price ?? null;
-      tips = Array.isArray(aiResult.tips) ? aiResult.tips.slice(0, 2) : [];
-      modelUsed = used;
-      for (const v of aiResult.verdicts ?? []) {
-        aiByIdx.set(Number(v.idx), v);
+      try {
+        const { data: aiRes, modelUsed: used } = await callGeminiStructured<{
+          market_summary?: string;
+          suggested_max_price?: number;
+          verdicts?: Array<{ idx: number; deal_rating?: string; ai_verdict?: string }>;
+        }>({
+          geminiApiKey: params.geminiApiKey,
+          systemPrompt: "Analista de precios en tiendas de España. Responde conciso en JSON válido.",
+          contents: [{
+            role: "user",
+            parts: [{ text: `Producto buscado: "${watch.query}"${watch.max_price ? ` (tope ${watch.max_price} €)` : ""}. Ofertas encontradas:\n${JSON.stringify(compactForAi)}` }],
+          }],
+          schema: aiSchema,
+          models: GEMINI_FAST_MODELS,
+          temperature: 0.15,
+          maxOutputTokens: 1600,
+          timeoutMs: 6500,
+        });
+        marketSummary = aiRes.market_summary || "";
+        suggestedMaxPrice = aiRes.suggested_max_price ?? null;
+        modelUsed = used;
+        for (const v of aiRes.verdicts ?? []) aiByIdx.set(Number(v.idx), v);
+      } catch {
+        aiDegraded = true;
       }
-    } catch {
-      aiDegraded = true;
     }
-  }
 
-  const nowIso = new Date().toISOString();
-  const matchedDeals: Array<Record<string, unknown>> = [];
-
-  for (let i = 0; i < topDeals.length; i += 1) {
-    const { deal, watchId } = topDeals[i];
-    const watch = watches.find((w) => w.id === watchId) || watches[0];
-    const aiInfo = aiByIdx.get(i);
-    const isHot = Boolean(
-      aiInfo?.deal_rating === "chollazo" ||
-      deal.temperature >= 140 ||
-      (deal.is_editorial && deal.temperature >= 120),
-    );
-    const isPersistedWatch = watch.id !== "instant" && watch.id !== "browse";
-    const fallbackVerdict = `Detectado en ${deal.source_site}${deal.price_text ? ` · ${deal.price_text}` : ""}`;
-
-    const dbRecord = {
-      radar_id: isPersistedWatch ? watch.id : null,
-      external_guid: deal.guid,
-      title: deal.title,
-      price: deal.price,
-      price_text: deal.price_text,
-      store: deal.store,
-      category: deal.category,
-      temperature: deal.temperature,
-      url: deal.link,
-      image_url: deal.image_url,
-      ai_verdict: aiInfo?.ai_verdict || fallbackVerdict,
-      is_hot: isHot,
-      published_at: deal.published_at,
-      found_at: nowIso,
-    };
-
-    matchedDeals.push({
-      ...dbRecord,
-      source_site: deal.source_site,
-      deal_rating: aiInfo?.deal_rating || (isHot ? "chollazo" : "buen_precio"),
-      typical_price_est: aiInfo?.typical_price_est || null,
-    });
-
+    const isPersistedWatch = watch.id !== "instant";
     if (isPersistedWatch) {
       try {
-        await params.supabase.from("deal_findings").upsert(dbRecord, { onConflict: "external_guid" });
+        await params.supabase.from("deal_findings").delete().eq("radar_id", watch.id);
       } catch {
         // Ignore
+      }
+    }
+
+    let bestPrice: number | null = null;
+    const recordsToSave: Array<Record<string, unknown>> = [];
+
+    for (let i = 0; i < topOffers.length; i += 1) {
+      const offer = topOffers[i];
+      if (offer.price !== null && (bestPrice === null || offer.price < bestPrice)) {
+        bestPrice = offer.price;
+      }
+      const aiInfo = aiByIdx.get(i);
+      const meetsTarget = Boolean(watch.max_price && offer.price !== null && offer.price <= watch.max_price);
+      const isHot = Boolean(aiInfo?.deal_rating === "chollazo" || meetsTarget);
+      const fallbackVerdict = meetsTarget
+        ? `Por debajo de tu tope (${watch.max_price} €) en ${offer.store}`
+        : `Disponible en ${offer.store}`;
+
+      const dbRecord = {
+        radar_id: isPersistedWatch ? watch.id : null,
+        external_guid: `${watch.id}:${offer.guid}`,
+        title: offer.title,
+        price: offer.price,
+        price_text: offer.price_text,
+        store: offer.store,
+        category: "producto",
+        temperature: isHot ? 150 : 100,
+        url: offer.link,
+        image_url: offer.image_url,
+        ai_verdict: aiInfo?.ai_verdict || fallbackVerdict,
+        is_hot: isHot,
+        published_at: offer.published_at,
+        found_at: nowIso,
+      };
+      recordsToSave.push(dbRecord);
+      allMatchedDeals.push({
+        ...dbRecord,
+        source_site: offer.source_site,
+        deal_rating: aiInfo?.deal_rating || (isHot ? "chollazo" : "buen_precio"),
+      });
+    }
+
+    if (isPersistedWatch) {
+      if (recordsToSave.length > 0) {
+        try {
+          await params.supabase.from("deal_findings").upsert(recordsToSave, { onConflict: "external_guid" });
+        } catch {
+          // Ignore
+        }
       }
       await params.supabase
         .from("price_radar")
         .update({
           last_checked_at: nowIso,
-          ...(deal.price ? { last_price: deal.price } : {}),
+          ...(bestPrice !== null ? { last_price: bestPrice } : {}),
         })
         .eq("id", watch.id);
     }
   }
 
-  for (const w of watches) {
-    if (w.id !== "instant" && w.id !== "browse") {
-      await params.supabase.from("price_radar").update({ last_checked_at: nowIso }).eq("id", w.id);
-    }
-  }
-
   return {
     ok: true,
-    scanned_total: rawDeals.length,
-    sources_scanned: sourcesScanned,
+    scanned_total: allMatchedDeals.length,
+    sources_scanned: Array.from(allSources),
     market_summary: marketSummary,
     suggested_max_price: suggestedMaxPrice,
-    deals: matchedDeals,
-    tips,
+    deals: allMatchedDeals,
+    tips: [],
     ai_degraded: aiDegraded,
-    cache_only: cacheOnly,
+    cache_only: false,
     model_used: modelUsed,
   };
 }
@@ -2244,20 +1928,34 @@ async function fetchLiveCryptoPrices(symbols: string[]): Promise<Record<string, 
         // Fallback below
       }
       const cgId = COINGECKO_IDS[sym];
-      if (!cgId) return;
+      if (cgId) {
+        try {
+          const res = await fetch(
+            `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgId)}&vs_currencies=usd&include_24hr_change=true`,
+          );
+          if (res.ok) {
+            const d = await res.json();
+            const entry = d?.[cgId];
+            if (entry?.usd) {
+              out[sym] = {
+                price: Number(entry.usd),
+                change_24h: Number(entry.usd_24h_change || 0),
+                source: "CoinGecko",
+              };
+              return;
+            }
+          }
+        } catch {
+          // Fallback to Coinbase below
+        }
+      }
       try {
-        const res = await fetch(
-          `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgId)}&vs_currencies=usd&include_24hr_change=true`,
-        );
-        if (res.ok) {
-          const d = await res.json();
-          const entry = d?.[cgId];
-          if (entry?.usd) {
-            out[sym] = {
-              price: Number(entry.usd),
-              change_24h: Number(entry.usd_24h_change || 0),
-              source: "CoinGecko",
-            };
+        const cbRes = await fetch(`https://api.coinbase.com/v2/prices/${encodeURIComponent(sym)}-USD/spot`);
+        if (cbRes.ok) {
+          const cbJson = await cbRes.json();
+          const amount = Number(cbJson?.data?.amount);
+          if (Number.isFinite(amount) && amount > 0) {
+            out[sym] = { price: amount, change_24h: 0, source: "Coinbase" };
           }
         }
       } catch {
@@ -2389,25 +2087,21 @@ async function updateAgendaEventWithCalendar(
 
 async function insertPriceRadarCompat(
   supabase: SupabaseClient,
-  input: { product_name: string; category?: string; target_price?: number | null; min_temp?: number; url?: string },
+  input: { product_name: string; category?: string; target_price?: number | null; url?: string },
 ): Promise<Record<string, unknown>> {
-  const cleanCat = (input.category || "todas").trim().toLowerCase() || "todas";
-  const minTemp = Number.isFinite(Number(input.min_temp)) && Number(input.min_temp) >= 0
-    ? Math.round(Number(input.min_temp))
-    : 100;
   const targetPrice = input.target_price && Number.isFinite(Number(input.target_price)) && Number(input.target_price) > 0
     ? Number(input.target_price)
     : null;
   const fallbackUrl = input.url?.trim() ||
-    `https://www.chollometro.com/search?q=${encodeURIComponent(input.product_name)}`;
+    `https://www.idealo.es/resultados.html?q=${encodeURIComponent(input.product_name)}`;
 
   const fullPayload = {
     product_name: input.product_name,
     url: fallbackUrl,
     target_price: targetPrice ?? 99999,
-    category: cleanCat,
-    min_temp: minTemp,
-    store: `chollometro:${cleanCat}|${minTemp}`,
+    category: "producto",
+    min_temp: 0,
+    store: "multiweb",
     active: true,
   };
 
@@ -2421,7 +2115,7 @@ async function insertPriceRadarCompat(
       product_name: input.product_name,
       url: fallbackUrl,
       target_price: targetPrice ?? 99999,
-      store: `chollometro:${cleanCat}|${minTemp}`,
+      store: "multiweb",
       active: true,
     })
     .select("*")
@@ -2443,7 +2137,7 @@ async function runGlobalSearch(
   }
   const pattern = `%${q}%`;
 
-  const [evRes, noteRes, memRes, habRes, runRes, priceRes, dealRes] = await Promise.all([
+  const [evRes, noteRes, memRes, runRes, priceRes, dealRes] = await Promise.all([
     supabase
       .from("agenda_events")
       .select("id, title, event_date, notes")
@@ -2453,6 +2147,7 @@ async function runGlobalSearch(
     supabase
       .from("inbox_notes")
       .select("id, content, category, priority, due_date, is_shopping, done")
+      .eq("is_shopping", false)
       .ilike("content", pattern)
       .order("created_at", { ascending: false })
       .limit(10),
@@ -2462,11 +2157,6 @@ async function runGlobalSearch(
       .or(`topic.ilike.${pattern},content.ilike.${pattern}`)
       .order("pinned", { ascending: false })
       .limit(8),
-    supabase
-      .from("habits")
-      .select("id, name, icon, target_per_week")
-      .ilike("name", pattern)
-      .limit(6),
     supabase
       .from("running_activities")
       .select("id, name, activity_date, distance_km, moving_time_sec, rpe_notes")
@@ -2498,11 +2188,11 @@ async function runGlobalSearch(
   }
   for (const n of noteRes.data ?? []) {
     results.push({
-      kind: n.is_shopping ? "compra" : "tarea",
+      kind: "recordatorio",
       tab: "agenda",
       id: n.id,
       title: n.content,
-      subtitle: `${n.done ? "Completada" : "Pendiente"}${n.due_date ? " · " + n.due_date : ""}`,
+      subtitle: `${n.done ? "Hecho" : "Pendiente"}${n.due_date ? " · " + n.due_date : ""}`,
     });
   }
   if (!memRes.error) {
@@ -2513,17 +2203,6 @@ async function runGlobalSearch(
         id: m.id,
         title: m.topic,
         subtitle: m.content,
-      });
-    }
-  }
-  if (!habRes.error) {
-    for (const h of habRes.data ?? []) {
-      results.push({
-        kind: "habito",
-        tab: "agenda",
-        id: h.id,
-        title: `${h.icon || "✅"} ${h.name}`,
-        subtitle: `${h.target_per_week || 7} días/semana`,
       });
     }
   }
@@ -3235,29 +2914,38 @@ async function refreshCryptoXDigest(
     };
   }
 
+  const liveQuotes = await fetchLiveCryptoPrices(["BTC", "ETH", "SOL"]).catch(() => ({}));
+
   const digestSchema = {
     type: "OBJECT",
     properties: {
       market_sentiment: { type: "STRING", enum: ["alcista", "bajista", "mixto", "neutral"] },
-      headline: { type: "STRING", description: "Titular breve en español resumiendo la tesis combinada sobre BTC, ETH y Alts (máx 95 caracteres)." },
+      headline: {
+        type: "STRING",
+        description: "Titular predictivo ultra conciso en español (máx 95 caracteres) resumiendo qué se espera que ocurra ahora en el mercado crypto.",
+      },
       bullets: {
         type: "ARRAY",
         items: { type: "STRING" },
-        description: "4 a 6 bullets combinados entre ambos perfiles en español, priorizando análisis técnico/macro y predicciones concretas sobre BTC, ETH y Altcoins (cita @handle en cada bullet).",
+        description: "3 a 5 bullets breves y directos en español centrados en predicciones y próximos movimientos del mercado (escenario principal BTC, escenario ETH/Altcoins, catalizadores inmediatos y riesgo/invalidación). Cita @handle.",
       },
       predictions: {
         type: "ARRAY",
+        description: "3 a 6 predicciones estructuradas cubriendo BTC, ETH, SOL/Alts y Mercado general.",
         items: {
           type: "OBJECT",
           properties: {
             ticker: { type: "STRING" },
             bias: { type: "STRING", enum: ["alcista", "bajista", "neutral"] },
-            target_or_levels: { type: "STRING" },
-            timeframe: { type: "STRING" },
+            scenario: { type: "STRING", description: "1 frase concisa de qué predicen que va a suceder próximamente." },
+            target_or_levels: { type: "STRING", description: "Niveles clave: soportes, resistencias u objetivos." },
+            catalyst: { type: "STRING", description: "Catalizador o condición que activa el movimiento." },
+            timeframe: { type: "STRING", description: "Ej. 24-72h, Esta semana, Medio plazo." },
+            confidence: { type: "STRING", enum: ["alta", "media", "especulativa"] },
             author_handle: { type: "STRING" },
             source_url: { type: "STRING" },
           },
-          required: ["ticker", "bias", "target_or_levels", "author_handle"],
+          required: ["ticker", "bias", "scenario", "target_or_levels", "author_handle"],
         },
       },
       by_profile: {
@@ -3266,7 +2954,7 @@ async function refreshCryptoXDigest(
           type: "OBJECT",
           properties: {
             handle: { type: "STRING" },
-            summary: { type: "STRING" },
+            summary: { type: "STRING", description: "Resumen conciso de la previsión de mercado de este analista." },
             top_tweet_url: { type: "STRING" },
           },
           required: ["handle", "summary"],
@@ -3285,12 +2973,21 @@ async function refreshCryptoXDigest(
   }>({
     geminiApiKey,
     systemPrompt: [
-      `Hoy es ${todayDate}. Eres un analista crypto senior que sintetiza en español las publicaciones recientes de X de cuentas seleccionadas.`,
-      "Genera un resumen diario combinado entre los perfiles disponibles (por ejemplo @RealAlphaWhale y @RoyalKane_X) con 4 a 6 bullets de máximo valor,",
-      "priorizando análisis del mercado crypto, niveles clave de precio, liquidez, rotación y predicciones concretas sobre BTC, ETH y Altcoins.",
-      "Cita siempre @handle en cada bullet, ignora posts personales, autopromoción, sorteos o ruido sin contenido de mercado, y no inventes datos ni URLs.",
+      `Hoy es ${todayDate}. Eres un estratega crypto senior que sintetiza en español publicaciones recientes de X (por ejemplo @RealAlphaWhale y @RoyalKane_X) para responder qué va a pasar ahora en el mercado.`,
+      "PRIORIDAD ABSOLUTA: predicciones concretas, próximos movimientos esperados, escenarios alcista/bajista, niveles clave (soportes/resistencias/objetivos), catalizadores macro o de liquidez y señales de invalidación para BTC, ETH y Altcoins.",
+      "Usa `live_market_prices` para contextualizar los precios actuales reales y descarta cifras viejas fuera de mercado si contradicen la cotización actual o no tienen contexto temporal claro.",
+      "Mantén los bullets resumidos (3 a 5 bullets cortos de alto impacto), cita @handle en cada bullet, ignora autopromoción/sorteos y no inventes datos ni URLs.",
     ].join(" "),
-    contents: [{ role: "user", parts: [{ text: JSON.stringify(postsForAi) }] }],
+    contents: [{
+      role: "user",
+      parts: [{
+        text: JSON.stringify({
+          today: todayDate,
+          live_market_prices: liveQuotes,
+          recent_posts: postsForAi,
+        }),
+      }],
+    }],
     schema: digestSchema,
     models: GEMINI_SMART_MODELS,
     temperature: 0.2,
@@ -3650,15 +3347,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (mode === "scan_deals") {
     try {
-      const scanRes = await scanDealsWithChollometro({
+      const scanRes = await searchProductAcrossWebs({
         supabase,
         geminiApiKey,
         query: typeof body.query === "string" ? body.query : undefined,
-        category: typeof body.category === "string" ? body.category : undefined,
+        radar_id: typeof body.radar_id === "string" ? body.radar_id : undefined,
         max_price: typeof body.max_price === "number" ? body.max_price : null,
-        min_temp: typeof body.min_temp === "number" ? body.min_temp : undefined,
-        browse_hot: Boolean(body.browse_hot),
-        force_live: Boolean(body.force_live),
       });
       return jsonResponse(scanRes);
     } catch (err) {

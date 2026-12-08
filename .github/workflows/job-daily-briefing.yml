@@ -2,7 +2,7 @@ name: Job Resumen Diario Push
 
 on:
   schedule:
-    - cron: "0 6,7 * * *"
+    - cron: "12 6,7,9 * * *"
   workflow_dispatch:
 
 concurrency:

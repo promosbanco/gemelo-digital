@@ -130,29 +130,34 @@
             <h2 id="chat-greeting" class="gemini-gradient-text">Hola, Miguel</h2>
             <p class="welcome-sub">¿En qué te ayudo hoy?</p>
             <div class="quick-prompts">
-              <button type="button" class="quick-chip" data-prompt="Hazme un resumen corto de mi día hoy (agenda, tareas y entreno).">☀️ Resumen de mi día</button>
+              <button type="button" class="quick-chip" data-prompt="Hazme un resumen corto de mi día hoy (agenda, recordatorios y entreno).">☀️ Resumen de mi día</button>
               <button type="button" class="quick-chip" data-prompt="¿Qué me toca en mi próximo entreno Sub 45?">🏃 Próximo entreno</button>
-              <button type="button" class="quick-chip" data-prompt="Resumen Crypto X de hoy con lo que han dicho RealAlphaWhale y RoyalKane_X.">₿ Resumen Crypto X</button>
+              <button type="button" class="quick-chip" data-prompt="¿Qué predicciones y escenarios clave hay hoy para el mercado crypto (BTC, ETH y Altcoins)?">₿ Predicciones Crypto</button>
               <button type="button" class="quick-chip" data-prompt="Agenda mañana a las 17:30 revisar el coche">📅 Agendar algo</button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- PESTAÑA 2: AGENDA INTUITIVA (3 SUB-VISTAS) -->
+      <!-- PESTAÑA 2: AGENDA Y RECORDATORIOS -->
       <section id="tab-agenda" class="tab-panel hidden">
         <div class="subtab-bar">
           <div class="segmented" role="tablist" aria-label="Secciones de Agenda">
             <button type="button" class="seg-btn is-active" data-subtab="calendar">Calendario</button>
-            <button type="button" class="seg-btn" data-subtab="notes">Tareas</button>
-            <button type="button" class="seg-btn" data-subtab="shopping">Compra</button>
+            <button type="button" class="seg-btn" data-subtab="reminders">Recordatorios <span id="reminders-count-badge" class="seg-count">0</span></button>
           </div>
           <button id="sync-cal-btn" class="ghost-pill-btn" type="button" title="Sincronizar Google Calendar">↻ Sync</button>
         </div>
         <div id="cal-sync-status" class="sync-status-line hidden"></div>
 
-        <!-- SUBPANEL CALENDARIO: TIRA SEMANAL + MES EXPANDIBLE + TIMELINE UNIFICADO -->
+        <!-- SUBPANEL CALENDARIO -->
         <div id="subpanel-calendar" class="subpanel">
+          <div class="filter-row" id="cal-quick-jump">
+            <button type="button" class="filter-pill is-active" data-jump="today">Hoy</button>
+            <button type="button" class="filter-pill" data-jump="tomorrow">Mañana</button>
+            <button type="button" class="filter-pill" data-jump="week">Esta semana</button>
+          </div>
+
           <div class="cal-strip-card">
             <div class="cal-strip-head">
               <div class="cal-nav-left">
@@ -171,77 +176,52 @@
             </div>
             <div id="cal-week-strip" class="cal-week-strip"></div>
             <div id="cal-month-grid" class="cal-grid hidden"></div>
+
+            <div class="cal-legend">
+              <span><i class="dot dot-blue"></i> Cita</span>
+              <span><i class="dot dot-amber"></i> Recordatorio</span>
+              <span><i class="dot dot-green"></i> Entreno</span>
+            </div>
           </div>
 
           <div class="day-timeline-head">
             <strong id="cal-day-title">Hoy</strong>
-            <button id="cal-day-add-btn" class="ghost-pill-btn" type="button">+ Añadir</button>
+            <div class="btn-group">
+              <button id="cal-day-add-btn" class="ghost-pill-btn" type="button">+ Cita</button>
+              <button id="cal-day-add-rem-btn" class="ghost-pill-btn" type="button">+ Recordatorio</button>
+            </div>
           </div>
           <div id="cal-day-items" class="list-stack"></div>
+
+          <div id="cal-upcoming-section" class="upcoming-section hidden">
+            <div class="section-label">Próximos 7 días</div>
+            <div id="cal-upcoming-list" class="list-stack"></div>
+          </div>
         </div>
 
-        <!-- SUBPANEL TAREAS -->
-        <div id="subpanel-notes" class="subpanel hidden">
-          <div id="habits-compact-strip" class="habits-compact-strip hidden"></div>
-
-          <div class="notes-top-row">
-            <form id="notes-quick-form" class="inline-quick-form">
-              <input id="notes-quick-input" type="text" placeholder="Nueva tarea rápida..." />
+        <!-- SUBPANEL RECORDATORIOS -->
+        <div id="subpanel-reminders" class="subpanel hidden">
+          <div class="soft-card reminder-composer-card">
+            <form id="reminder-quick-form" class="inline-quick-form">
+              <input id="reminder-quick-input" type="text" placeholder="¿Qué quieres recordar?" />
               <button class="btn btn-primary btn-sm" type="submit">+</button>
             </form>
-            <button id="focus-timer-toggle-btn" class="ghost-pill-btn" type="button" title="Modo Enfoque">⏱️</button>
-          </div>
-
-          <div id="focus-timer-bar" class="soft-card focus-card hidden">
-            <div class="focus-head">
-              <div>
-                <span class="micro-label">Enfoque</span>
-                <strong id="focus-timer-display" class="focus-clock">25:00</strong>
-              </div>
-              <div class="btn-group">
-                <button type="button" class="filter-pill focus-preset is-active" data-mins="25">25m</button>
-                <button type="button" class="filter-pill focus-preset" data-mins="15">15m</button>
-                <button type="button" class="filter-pill focus-preset" data-mins="45">45m</button>
-              </div>
-            </div>
-            <div class="focus-controls">
-              <select id="focus-task-select" class="focus-select">
-                <option value="">Sesión libre</option>
-              </select>
-              <button id="focus-start-btn" class="btn btn-primary btn-sm" type="button">▶ Iniciar</button>
-              <button id="focus-reset-btn" class="ghost-pill-btn" type="button">↺</button>
+            <div class="filter-row" id="reminder-preset-chips">
+              <button type="button" class="filter-pill is-active" data-preset="none">Sin hora</button>
+              <button type="button" class="filter-pill" data-preset="1h">⏰ En 1h</button>
+              <button type="button" class="filter-pill" data-preset="today19">🌆 Hoy 19:00</button>
+              <button type="button" class="filter-pill" data-preset="tomorrow09">🌅 Mañana 09:00</button>
+              <button type="button" class="filter-pill" data-preset="custom">📅 Elegir...</button>
             </div>
           </div>
 
-          <div class="filter-row" id="notes-filters">
-            <button type="button" class="filter-pill is-active" data-cat="all">Todas</button>
-            <button type="button" class="filter-pill" data-cat="today">Hoy</button>
-            <button type="button" class="filter-pill" data-cat="alta">🔥 Alta</button>
-            <button type="button" class="filter-pill" data-cat="trabajo">Trabajo</button>
-            <button type="button" class="filter-pill" data-cat="casa">Casa</button>
-            <button type="button" class="filter-pill" data-cat="familia">Familia</button>
-            <button type="button" class="filter-pill" data-cat="personal">Personal</button>
+          <div class="filter-row" id="reminders-filters">
+            <button type="button" class="filter-pill is-active" data-remfilter="pending">Pendientes</button>
+            <button type="button" class="filter-pill" data-remfilter="scheduled">Con aviso ⏰</button>
+            <button type="button" class="filter-pill" data-remfilter="done">Hechos</button>
           </div>
 
-          <div id="notes-list" class="list-stack"></div>
-          <div id="notes-done-section" class="hidden">
-            <button id="toggle-done-notes-btn" class="ghost-pill-btn" type="button">Ver completadas (0)</button>
-            <div id="notes-done-list" class="list-stack hidden" style="margin-top:8px;"></div>
-          </div>
-        </div>
-
-        <!-- SUBPANEL COMPRA -->
-        <div id="subpanel-shopping" class="subpanel hidden">
-          <form id="shopping-quick-form" class="inline-quick-form">
-            <input id="shopping-quick-input" type="text" placeholder="Añadir (ej. leche, huevos, avena)..." />
-            <button class="btn btn-primary btn-sm" type="submit">+</button>
-          </form>
-          <div class="row-between">
-            <span class="micro-label">Lista de la compra</span>
-            <button id="shopping-clear-done-btn" class="ghost-pill-btn hidden" type="button">Limpiar comprados</button>
-          </div>
-          <div id="shopping-list" class="list-stack"></div>
-          <div id="shopping-done-list" class="list-stack"></div>
+          <div id="reminders-list" class="list-stack"></div>
         </div>
       </section>
 
@@ -262,10 +242,6 @@
         <div class="action-strip">
           <button id="sync-strava-btn" class="btn btn-primary btn-sm" type="button">↻ Strava</button>
           <button id="sync-intervals-btn" class="ghost-pill-btn" type="button">⚡ Intervals</button>
-          <input id="run-gpx-input" type="file" accept=".gpx,.tcx,application/gpx+xml,text/xml" class="hidden" />
-          <button id="run-gpx-btn" class="ghost-pill-btn" type="button">📂 GPX/TCX</button>
-          <input id="run-screenshot-input" type="file" accept="image/*" class="hidden" />
-          <button id="run-screenshot-btn" class="ghost-pill-btn" type="button">📸 Captura</button>
           <button id="adapt-plan-btn" class="ghost-pill-btn" type="button">✨ Adaptar IA</button>
         </div>
 
@@ -280,73 +256,30 @@
         <div id="running-activities-list" class="list-stack"></div>
       </section>
 
-      <!-- PESTAÑA 4: CHOLLOS (BÚSQUEDA 2 CAPAS ULTRA FIABLE) -->
+      <!-- PESTAÑA 4: ALERTAS PERSONALIZADAS MULTI-WEB -->
       <section id="tab-prices" class="tab-panel hidden">
-        <form id="instant-deal-form" class="search-pill-bar">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" class="search-bar-ico">
-            <circle cx="11" cy="11" r="7" />
-            <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
-          </svg>
-          <input id="instant-deal-input" type="text" placeholder="Buscar chollos (TV 65, Garmin, zapatillas...)" />
-          <button id="instant-deal-btn" class="btn btn-primary btn-sm" type="submit">Buscar</button>
+        <form id="add-alert-form" class="soft-card stack-form" style="padding:12px;">
+          <div class="alert-add-row">
+            <input id="alert-product-input" type="text" required placeholder="Producto a vigilar (ej. Televisión 65 pulgadas LG)" />
+            <input id="alert-max-input" type="number" min="1" step="1" placeholder="Tope €" class="alert-max-input" />
+            <button id="add-alert-btn" class="btn btn-primary btn-sm" type="submit">+ Vigilar</button>
+          </div>
         </form>
 
-        <div class="subtab-bar">
-          <div class="segmented" id="deals-subtab-switch" role="tablist" aria-label="Vista de Chollos">
-            <button type="button" class="seg-btn is-active" data-dealsub="explore">Explorar</button>
-            <button type="button" class="seg-btn" data-dealsub="alerts">Alertas <span id="alerts-count-badge">0</span></button>
-          </div>
-          <button id="refresh-deals-now-btn" class="ghost-pill-btn" type="button">↻ Actualizar</button>
+        <div class="row-between">
+          <div id="deals-status-bar" class="sync-status-line">Busca en Amazon, MediaMarkt, PcComponentes, Idealo y más</div>
+          <button id="scan-deals-btn" class="ghost-pill-btn" type="button">↻ Escanear todas</button>
         </div>
 
-        <div id="deals-status-bar" class="sync-status-line">Radar multi-web · Listo</div>
-
-        <div id="subpanel-deals-explore" class="subpanel">
-          <div class="filter-row" id="deal-browse-pills">
-            <button type="button" class="filter-pill is-active" data-browse-cat="todas">🔥 Top Hoy</button>
-            <button type="button" class="filter-pill" data-browse-query="zapatillas running">👟 Zapatillas</button>
-            <button type="button" class="filter-pill" data-browse-query="Garmin">⌚ Garmin</button>
-            <button type="button" class="filter-pill" data-browse-cat="electronica">💻 Tech</button>
-            <button type="button" class="filter-pill" data-browse-cat="telefonia">📱 Móviles</button>
-            <button type="button" class="filter-pill" data-browse-cat="videojuegos">🎮 Gaming</button>
-            <button type="button" class="filter-pill" data-browse-cat="hogar">🏠 Hogar</button>
-            <button type="button" class="filter-pill" data-browse-cat="viajes">✈️ Viajes</button>
-          </div>
-
-          <div class="deals-controls-row">
-            <div class="filter-row" id="deal-source-pills" style="flex:1;">
-              <button type="button" class="filter-pill is-active" data-source="all">Todas</button>
-              <button type="button" class="filter-pill" data-source="Chollómetro">Chollómetro</button>
-              <button type="button" class="filter-pill" data-source="tech">Tech</button>
-              <button type="button" class="filter-pill" data-source="saved">⭐ Guardados</button>
-            </div>
-            <select id="deal-sort-select" class="compact-select" aria-label="Ordenar chollos">
-              <option value="relevance">Relevancia</option>
-              <option value="price_asc">Precio ↑</option>
-              <option value="temp_desc">Temperatura</option>
-              <option value="recent">Recientes</option>
-            </select>
-          </div>
-
-          <div id="deal-market-card" class="soft-card is-accent hidden">
-            <div class="row-between">
-              <span class="micro-label">✨ Análisis de precio</span>
-              <button id="deal-market-watch-btn" class="btn btn-primary btn-sm hidden" type="button">🔔 Vigilar</button>
-            </div>
-            <p id="deal-market-summary" class="market-summary-text"></p>
-          </div>
-
-          <div id="deal-tips-box" class="ai-reason-box hidden"></div>
-          <div id="deal-findings-list" class="list-stack"></div>
-        </div>
-
-        <div id="subpanel-deals-alerts" class="subpanel hidden">
+        <div id="deal-market-card" class="soft-card is-accent hidden">
           <div class="row-between">
-            <span class="micro-label">Productos vigilados</span>
-            <button id="scan-deals-btn" class="btn btn-primary btn-sm" type="button">🔥 Escanear ahora</button>
+            <span class="micro-label">✨ Análisis multi-web</span>
+            <span id="deal-market-best" class="badge badge-success hidden"></span>
           </div>
-          <div id="prices-list" class="list-stack"></div>
+          <p id="deal-market-summary" class="market-summary-text"></p>
         </div>
+
+        <div id="prices-list" class="list-stack"></div>
       </section>
 
       <!-- PESTAÑA 5: RADAR CRYPTO X (TWITTER) -->
@@ -469,7 +402,7 @@
           <path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4a1 1 0 0 1 1-1h9l7.6 7.6a2 2 0 0 1 0 2.8z" />
           <circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" />
         </svg>
-        <span>Chollos</span>
+        <span>Alertas</span>
       </button>
       <button type="button" class="tab-btn" data-tab="crypto">
         <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
@@ -511,7 +444,6 @@
         <div class="drawer-section">
           <div class="drawer-section-title">Cerebro &amp; Rutina</div>
           <button id="drawer-memory-btn" class="drawer-nav-item" type="button">🧠 Memoria del Gemelo</button>
-          <button id="drawer-habits-btn" class="drawer-nav-item" type="button">✅ Hábitos diarios</button>
           <button id="drawer-search-btn" class="drawer-nav-item" type="button">🔍 Buscar en todo</button>
           <button id="drawer-briefing-btn" class="drawer-nav-item" type="button">☀️ Briefing de hoy</button>
         </div>

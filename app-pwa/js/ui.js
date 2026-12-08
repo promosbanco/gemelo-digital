@@ -11,7 +11,7 @@ import {
   subscribeOrManagePush,
   supabaseClient
 } from "./auth.js";
-import { escapeHtml, getLocalYmd, renderRichMarkdown } from "./utils.js";
+import { escapeHtml, renderRichMarkdown } from "./utils.js";
 
 let toastTimer = null;
 
@@ -125,6 +125,7 @@ export function switchTab(tabName) {
   if (modelWrap) modelWrap.classList.toggle("hidden", tabName !== "voice");
   if (chatComposer) chatComposer.classList.toggle("hidden", tabName !== "voice");
   if (primaryBtn) {
+    primaryBtn.classList.toggle("hidden", tabName === "running");
     primaryBtn.innerHTML = tabName === "voice" ? NEW_CHAT_SVG : PLUS_SVG;
     primaryBtn.title = tabName === "voice" ? "Nuevo chat" : "Añadir";
   }
@@ -135,86 +136,16 @@ export function switchTab(tabName) {
   }
 }
 
-export function computeHabitStreak(habitId) {
-  const set = new Set(
-    (state.cachedHabitLogs || [])
-      .filter((l) => l.habit_id === habitId && l.completed)
-      .map((l) => l.log_date)
-  );
-  let streak = 0;
-  const todayYmd = getLocalYmd();
-  let offset = set.has(todayYmd) ? 0 : 1;
-  while (offset < 45) {
-    const ymd = getLocalYmd(new Date(Date.now() - offset * 24 * 3600 * 1000));
-    if (!set.has(ymd)) break;
-    streak += 1;
-    offset += 1;
-  }
-  return { streak, doneDates: set };
-}
-
-export async function toggleHabitForToday(habitId, markDone) {
-  if (!supabaseClient || !habitId) return;
-  const todayYmd = getLocalYmd();
-  if (markDone) {
-    const { error } = await supabaseClient
-      .from("habit_logs")
-      .upsert({ habit_id: habitId, log_date: todayYmd, completed: true }, { onConflict: "habit_id,log_date" });
-    if (error) {
-      showToast(`Error: ${error.message}`);
-      return;
-    }
-    showToast("Hábito registrado hoy.");
-  } else {
-    const { error } = await supabaseClient
-      .from("habit_logs")
-      .delete()
-      .eq("habit_id", habitId)
-      .eq("log_date", todayYmd);
-    if (error) {
-      showToast(`Error: ${error.message}`);
-      return;
-    }
-  }
-  await loadHabitsAndMemory();
-}
-
-export function renderCompactHabitsStrip() {
-  const strip = document.getElementById("habits-compact-strip");
-  if (!strip) return;
-  if (!state.cachedHabits || state.cachedHabits.length === 0) {
-    strip.classList.add("hidden");
-    strip.innerHTML = "";
-    return;
-  }
-  const todayYmd = getLocalYmd();
-  const doneSet = new Set(
-    (state.cachedHabitLogs || [])
-      .filter((l) => l.log_date === todayYmd && l.completed)
-      .map((l) => l.habit_id)
-  );
-  strip.classList.remove("hidden");
-  strip.innerHTML = state.cachedHabits
-    .map((h) => {
-      const done = doneSet.has(h.id);
-      return `<button type="button" class="habit-chip ${done ? "is-done" : ""}" data-habit-id="${escapeHtml(h.id)}" data-done="${done ? "1" : "0"}">${done ? "✓ " : ""}${escapeHtml(h.icon || "✅")} ${escapeHtml(h.name)}</button>`;
-    })
-    .join("");
-}
-
 export async function loadHabitsAndMemory() {
   if (!supabaseClient) return;
-  const lookbackYmd = getLocalYmd(new Date(Date.now() - 40 * 24 * 3600 * 1000));
-  const [habRes, logRes, memRes] = await Promise.all([
-    supabaseClient.from("habits").select("*").eq("active", true).order("sort_order", { ascending: true }),
-    supabaseClient.from("habit_logs").select("*").gte("log_date", lookbackYmd).order("log_date", { ascending: false }),
-    supabaseClient.from("twin_memory").select("*").order("pinned", { ascending: false }).order("updated_at", { ascending: false }).limit(80)
-  ]);
+  const memRes = await supabaseClient
+    .from("twin_memory")
+    .select("*")
+    .order("pinned", { ascending: false })
+    .order("updated_at", { ascending: false })
+    .limit(80);
 
-  if (!habRes.error) state.cachedHabits = habRes.data || [];
-  if (!logRes.error) state.cachedHabitLogs = logRes.data || [];
   if (!memRes.error) state.cachedMemories = memRes.data || [];
-  renderCompactHabitsStrip();
 }
 
 export function openMemoryManagerModal() {
@@ -311,72 +242,6 @@ export function openMemoryManagerModal() {
     }
     await loadHabitsAndMemory();
     listEl.innerHTML = renderList(filterEl.value);
-  });
-}
-
-export function openHabitsManagerModal() {
-  const renderHabits = () => {
-    if (!state.cachedHabits || state.cachedHabits.length === 0) {
-      return '<div class="empty-box">No tienes hábitos aún. Añade el primero arriba.</div>';
-    }
-    const todayYmd = getLocalYmd();
-    return state.cachedHabits
-      .map((h) => {
-        const { streak, doneDates } = computeHabitStreak(h.id);
-        const done = doneDates.has(todayYmd);
-        return `
-          <div class="soft-card ${done ? "is-accent" : ""}">
-            <div class="item-top">
-              <div>
-                <strong class="item-title">${escapeHtml(h.icon || "✅")} ${escapeHtml(h.name)}</strong>
-                <div class="item-meta">Meta ${h.target_per_week || 7}/sem · Racha 🔥 ${streak}d</div>
-              </div>
-              <div class="btn-group">
-                <button class="btn ${done ? "btn-primary" : "btn-secondary"} btn-sm" type="button" data-hab-act="toggle" data-id="${escapeHtml(h.id)}" data-done="${done ? "1" : "0"}">${done ? "✓ Hoy" : "Marcar"}</button>
-                <button class="icon-soft-btn" type="button" data-hab-act="del" data-id="${escapeHtml(h.id)}">✕</button>
-              </div>
-            </div>
-          </div>`;
-      })
-      .join("");
-  };
-
-  openModal(
-    "Hábitos diarios",
-    `
-    <div class="stack-form">
-      <form id="m-hab-form" class="inline-quick-form">
-        <input id="m-hab-icon" type="text" value="✅" style="max-width:34px; text-align:center;" />
-        <input id="m-hab-name" type="text" required placeholder="Nuevo hábito (ej. Leer 20m)..." />
-        <button class="btn btn-primary btn-sm" type="submit">+</button>
-      </form>
-      <div id="m-hab-list" class="list-stack">${renderHabits()}</div>
-    </div>
-    `
-  );
-
-  const listEl = document.getElementById("m-hab-list");
-  document.getElementById("m-hab-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const name = document.getElementById("m-hab-name").value.trim();
-    const icon = document.getElementById("m-hab-icon").value.trim() || "✅";
-    if (!name) return;
-    await supabaseClient.from("habits").insert({ name, icon, target_per_week: 7, active: true });
-    document.getElementById("m-hab-name").value = "";
-    await loadHabitsAndMemory();
-    listEl.innerHTML = renderHabits();
-  });
-  listEl.addEventListener("click", async (ev) => {
-    const btn = ev.target.closest("button[data-hab-act]");
-    if (!btn) return;
-    const id = btn.getAttribute("data-id");
-    if (btn.getAttribute("data-hab-act") === "toggle") {
-      await toggleHabitForToday(id, btn.getAttribute("data-done") !== "1");
-    } else {
-      await supabaseClient.from("habits").update({ active: false }).eq("id", id);
-      await loadHabitsAndMemory();
-    }
-    listEl.innerHTML = renderHabits();
   });
 }
 
@@ -620,10 +485,6 @@ export function initUiShell() {
     closeDrawer();
     openMemoryManagerModal();
   });
-  document.getElementById("drawer-habits-btn")?.addEventListener("click", () => {
-    closeDrawer();
-    openHabitsManagerModal();
-  });
   document.getElementById("drawer-search-btn")?.addEventListener("click", () => {
     closeDrawer();
     openGlobalSearchModal();
@@ -631,12 +492,5 @@ export function initUiShell() {
   document.getElementById("drawer-briefing-btn")?.addEventListener("click", () => {
     closeDrawer();
     openDailyBriefingModal();
-  });
-
-  // Habits strip click inside Agenda->Tareas
-  document.getElementById("habits-compact-strip")?.addEventListener("click", async (ev) => {
-    const chip = ev.target.closest("[data-habit-id]");
-    if (!chip) return;
-    await toggleHabitForToday(chip.getAttribute("data-habit-id"), chip.getAttribute("data-done") !== "1");
   });
 }
