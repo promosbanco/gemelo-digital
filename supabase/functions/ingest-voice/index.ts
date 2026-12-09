@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v6.2";
+const EDGE_VERSION = "v6.3";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -174,6 +174,8 @@ interface ChollometroDeal {
   link: string;
   price: number | null;
   price_text: string | null;
+  next_best_price?: number | null;
+  voucher_code?: string | null;
   store: string | null;
   source_site: string;
   is_editorial: boolean;
@@ -1414,8 +1416,35 @@ async function generateDailyBriefing(
   };
 }
 
+const BROWSER_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+function decodeXmlEntities(raw: string): string {
+  return (raw || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#0?39;|&#x0?27;/gi, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    });
+}
+
+function extractTag(xmlBlock: string, tag: string): string {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
+  const m = xmlBlock.match(re);
+  return m ? decodeXmlEntities(m[1]).trim() : "";
+}
+
 // ============================================================================
-// RADAR MULTI-WEB DE PRODUCTOS (IDEALO + KELKOO + MEDIAMARKT VIA JINA)
+// RADAR MULTI-WEB DE PRODUCTOS (CHOLLÓMETRO + IDEALO + KELKOO)
 // ============================================================================
 const DEAL_SYNONYMS: Record<string, string[]> = {
   television: ["tv", "televisor", "oled", "qled", "qned", "miniled", "led", "uhd", "4k"],
@@ -1496,7 +1525,7 @@ async function fetchJinaMarkdown(targetUrl: string, timeoutMs = 8000): Promise<s
 function parseIdealoSearchMarkdown(md: string): ChollometroDeal[] {
   if (!md) return [];
   const out: ChollometroDeal[] = [];
-  const re = /!\[Image \d+:\s*([^\]]+)\]\((https:\/\/cdn\.idealo\.com\/folder\/Product\/\d+\/\d+\/(\d+)\/[^)]+\/([^/)]+)\.jpg)\)([\s\S]{0,450}?desde\s+([\d.,]+)\s*€)/gi;
+  const re = /!\[Image \d+:\s*([^\]]+)\]\((https:\/\/cdn\.idealo\.com\/folder\/Product\/\d+\/\d+\/(\d+)\/[^)]+\/([^/)]+)\.jpg)\)((?:(?!\!\[Image)[\s\S]){0,350}?desde\s+([\d.,]+)\s*€)/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(md)) !== null) {
     const title = m[1].trim();
@@ -1519,7 +1548,7 @@ function parseIdealoSearchMarkdown(md: string): ChollometroDeal[] {
       source_site: offersTxt,
       is_editorial: true,
       category: "producto",
-      temperature: 100,
+      temperature: 0,
       image_url: imageUrl,
       published_at: new Date().toISOString(),
     });
@@ -1553,7 +1582,7 @@ function parseKelkooSearchMarkdown(md: string): ChollometroDeal[] {
       source_site: store,
       is_editorial: true,
       category: "producto",
-      temperature: 100,
+      temperature: 0,
       image_url: imageUrl,
       published_at: new Date().toISOString(),
     });
@@ -1561,36 +1590,127 @@ function parseKelkooSearchMarkdown(md: string): ChollometroDeal[] {
   return out;
 }
 
-function parseMediaMarktSearchMarkdown(md: string): ChollometroDeal[] {
-  if (!md) return [];
-  const out: ChollometroDeal[] = [];
-  const re = /###\s*\[([^\]]+)\]\((https:\/\/www\.mediamarkt\.es\/es\/product\/[^)]+\.html)\)([\s\S]{0,1800}?IVA incl\.)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(md)) !== null) {
-    const title = m[1].trim();
-    const link = m[2].trim();
-    const block = m[3];
-    const priceMatches = Array.from(block.matchAll(/(\d{1,5}(?:[.,]\d{2})?),?[–-]?\s*€/g));
-    if (priceMatches.length === 0) continue;
-    const lastPriceRaw = priceMatches[priceMatches.length - 1][1];
-    const price = parsePriceToNumber(lastPriceRaw);
-    if (price === null) continue;
-    const imgM = block.match(/https:\/\/assets\.mmsrg\.com\/isr\/[^\s)"']+/i);
-    out.push({
-      guid: stableDealGuid("mediamarkt", link, title, price),
-      title,
-      link,
-      price,
-      price_text: formatEuroPrice(price),
-      store: "MediaMarkt",
-      source_site: "MediaMarkt",
-      is_editorial: true,
-      category: "producto",
-      temperature: 100,
-      image_url: imgM ? imgM[0] : null,
-      published_at: new Date().toISOString(),
-    });
+function buildChollometroQueries(query: string): string[] {
+  const clean = query.replace(/["'´`]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const variants: string[] = [clean];
+  const low = stripAccentsLower(clean);
+  if (/\b(television|televisor|tele)\b/.test(low)) {
+    const tvVar = clean.replace(/\b(televisi[oó]n|televisor|tele)\b/gi, "TV").replace(/\s+/g, " ").trim();
+    if (tvVar && tvVar.toLowerCase() !== clean.toLowerCase()) variants.push(tvVar);
   }
+  if (/\bpulgadas\b/.test(low)) {
+    const last = variants[variants.length - 1];
+    const noInches = last.replace(/\bpulgadas\b/gi, "").replace(/\s+/g, " ").trim();
+    if (noInches && !variants.some((v) => v.toLowerCase() === noInches.toLowerCase())) {
+      variants.push(noInches);
+    }
+  }
+  return variants.slice(0, 2);
+}
+
+function adjustMultiSizeOfferPrice(title: string, basePrice: number, query: string): number | null {
+  const numTokens = tokenizeClean(query).filter((t) => /^\d+$/.test(t));
+  if (numTokens.length === 0) return basePrice;
+  for (const num of numTokens) {
+    const sizeMatch = title.match(new RegExp(`\\b${num}["”'*]?\\s*(?:a|por|:)\\s*(\\d[\\d.,]*)\\s*€`, "i"));
+    if (sizeMatch) {
+      const exact = parsePriceToNumber(sizeMatch[1]);
+      if (exact !== null) return exact;
+    }
+  }
+  return basePrice;
+}
+
+async function fetchChollometroOffers(query: string): Promise<ChollometroDeal[]> {
+  const variants = buildChollometroQueries(query);
+  if (variants.length === 0) return [];
+  const out: ChollometroDeal[] = [];
+  const seenIds = new Set<string>();
+
+  await Promise.all(
+    variants.map(async (variant) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const res = await fetch(
+          `https://www.chollometro.com/search?q=${encodeURIComponent(variant)}&hide_expired=true`,
+          {
+            signal: ctrl.signal,
+            headers: {
+              "User-Agent": BROWSER_UA,
+              "Accept-Language": "es-ES,es;q=0.9",
+            },
+          },
+        );
+        if (!res.ok) return;
+        const htmlText = await res.text();
+        const matches = htmlText.matchAll(/data-vue3='([^']+)'/g);
+        for (const m of matches) {
+          try {
+            const obj = JSON.parse(decodeXmlEntities(m[1])) as {
+              name?: string;
+              props?: { thread?: Record<string, unknown> };
+            };
+            if (obj?.name !== "ThreadMainListItemNormalizer") continue;
+            const t = obj?.props?.thread;
+            if (!t || t.isExpired || t.isGone) continue;
+            const tid = String(t.threadId || "");
+            if (!tid || seenIds.has(tid)) continue;
+            const rawPrice = Number(t.price);
+            if (!Number.isFinite(rawPrice) || rawPrice <= 0) continue;
+            const title = String(t.title || "").trim();
+            if (!title) continue;
+            const adjustedPrice = adjustMultiSizeOfferPrice(title, Math.round(rawPrice * 100) / 100, query);
+            if (adjustedPrice === null) continue;
+            seenIds.add(tid);
+
+            const slug = String(t.titleSlug || "").trim();
+            const link = slug
+              ? `https://www.chollometro.com/ofertas/${slug}-${tid}`
+              : `https://www.chollometro.com/ofertas/${tid}`;
+            const merchantObj = (t.merchant && typeof t.merchant === "object") ? (t.merchant as Record<string, unknown>) : null;
+            const store = String(merchantObj?.merchantName || "Chollómetro").trim();
+            const imgObj = (t.mainImage && typeof t.mainImage === "object") ? (t.mainImage as Record<string, unknown>) : null;
+            const imageUrl = imgObj?.path && imgObj?.name && imgObj?.ext
+              ? `https://static.chollometro.com/${imgObj.path}/${imgObj.name}/re/300x300/qt/60/${imgObj.name}.${imgObj.ext}`
+              : null;
+            const nextBestRaw = Number(t.nextBestPrice);
+            const nextBest = Number.isFinite(nextBestRaw) && nextBestRaw > adjustedPrice ? Math.round(nextBestRaw * 100) / 100 : null;
+            const temp = Math.round(Number(t.temperature || 0)) || 0;
+            const pubSec = Number(t.publishedAt);
+            const publishedAt = Number.isFinite(pubSec) && pubSec > 0
+              ? new Date(pubSec * 1000).toISOString()
+              : new Date().toISOString();
+
+            out.push({
+              guid: `chollo_${tid}`,
+              title,
+              link,
+              price: adjustedPrice,
+              price_text: formatEuroPrice(adjustedPrice),
+              next_best_price: nextBest,
+              voucher_code: typeof t.voucherCode === "string" && t.voucherCode.trim() ? t.voucherCode.trim() : null,
+              store,
+              source_site: "Chollómetro",
+              is_editorial: false,
+              category: "producto",
+              temperature: temp,
+              image_url: imageUrl,
+              published_at: publishedAt,
+            });
+          } catch {
+            // Skip malformed vue3 payload
+          }
+        }
+      } catch {
+        // Ignore network error for one variant
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
+
   return out;
 }
 
@@ -1601,8 +1721,7 @@ function filterAndRankProductOffers(rawOffers: ChollometroDeal[], query: string)
   const wordTokens = qTokens.filter((t) => !/^\d+$/.test(t));
   const queryWantsAccessory = DEAL_ACCESSORY_KEYWORDS.some((kw) => qNorm.includes(kw));
 
-  const scored: Array<{ deal: ChollometroDeal; score: number }> = [];
-  const dedupKeys = new Set<string>();
+  const scoredByKey = new Map<string, { deal: ChollometroDeal; score: number }>();
 
   for (const deal of rawOffers) {
     if (!deal.price || deal.price <= 0) continue;
@@ -1639,17 +1758,22 @@ function filterAndRankProductOffers(rawOffers: ChollometroDeal[], query: string)
       continue;
     }
 
+    let score = wordHits * 30 + synHits * 15 + numericTokens.length * 25;
+    if (tNorm.includes(qNorm)) score += 40;
+    if (deal.source_site === "Chollómetro") score += 25;
+    if ((deal.temperature || 0) >= 100) score += 15;
+    if (deal.next_best_price && deal.next_best_price > deal.price) score += 10;
+
     const titleKey = tokenizeClean(deal.title).slice(0, 5).join("_");
     const storeKey = stripAccentsLower(deal.store || "").split(".")[0];
     const dedupKey = `${titleKey}|${storeKey}|${Math.round(deal.price)}`;
-    if (dedupKeys.has(dedupKey)) continue;
-    dedupKeys.add(dedupKey);
-
-    let score = wordHits * 30 + synHits * 15 + numericTokens.length * 25;
-    if (tNorm.includes(qNorm)) score += 40;
-    scored.push({ deal, score });
+    const prev = scoredByKey.get(dedupKey);
+    if (!prev || (deal.source_site === "Chollómetro" && prev.deal.source_site !== "Chollómetro") || score > prev.score) {
+      scoredByKey.set(dedupKey, { deal, score });
+    }
   }
 
+  const scored = Array.from(scoredByKey.values());
   if (scored.length >= 3) {
     const pricesSorted = scored.map((s) => s.deal.price!).sort((a, b) => a - b);
     const median = pricesSorted[Math.floor(pricesSorted.length / 2)];
@@ -1672,24 +1796,25 @@ async function fetchOffersAcrossWebs(query: string): Promise<{
   offers: ChollometroDeal[];
   sourcesScanned: string[];
 }> {
-  const qEnc = encodeURIComponent(query.trim());
-  const qPlus = encodeURIComponent(query.trim()).replace(/%20/g, "+");
-  const [idealoMd, kelkooMd, mmMd] = await Promise.all([
+  const cleanQ = query.replace(/["'´`]+/g, " ").replace(/\s+/g, " ").trim();
+  const qEnc = encodeURIComponent(cleanQ);
+  const qPlus = encodeURIComponent(cleanQ).replace(/%20/g, "+");
+  const [cholloOffers, idealoMd, kelkooMd] = await Promise.all([
+    fetchChollometroOffers(query),
     fetchJinaMarkdown(`https://www.idealo.es/resultados.html?q=${qEnc}`, 8000),
     fetchJinaMarkdown(`https://www.kelkoo.es/ss-${qPlus}.html`, 8000),
-    fetchJinaMarkdown(`https://www.mediamarkt.es/es/search.html?query=${qEnc}`, 8000),
   ]);
 
   const raw: ChollometroDeal[] = [
+    ...cholloOffers,
     ...parseIdealoSearchMarkdown(idealoMd),
     ...parseKelkooSearchMarkdown(kelkooMd),
-    ...parseMediaMarktSearchMarkdown(mmMd),
   ];
 
   const sourcesScanned: string[] = [];
+  if (cholloOffers.length > 0) sourcesScanned.push("Chollómetro (verificado)");
   if (idealoMd) sourcesScanned.push("Idealo.es (multi-tienda)");
-  if (kelkooMd) sourcesScanned.push("Kelkoo (Amazon, PcComponentes, MediaMarkt, LG...)");
-  if (mmMd) sourcesScanned.push("MediaMarkt.es");
+  if (kelkooMd) sourcesScanned.push("Kelkoo (Amazon, PcComponentes, MediaMarkt...)");
 
   const filtered = filterAndRankProductOffers(raw, query);
   return { offers: filtered, sourcesScanned };
@@ -1765,14 +1890,17 @@ async function searchProductAcrossWebs(params: {
         idx,
         title: d.title.slice(0, 100),
         price: d.price_text,
+        next_best_price: d.next_best_price ? formatEuroPrice(d.next_best_price) : null,
         store: d.store,
+        source_site: d.source_site,
+        temperature: d.temperature || null,
       }));
       const aiSchema = {
         type: "OBJECT",
         properties: {
           market_summary: {
             type: "STRING",
-            description: "1-2 frases cortas en español indicando el precio mínimo actual encontrado, rango habitual y si conviene comprar ya.",
+            description: "1-2 frases cortas en español destacando los mejores chollos verificados en Chollómetro frente al precio habitual en tiendas y si conviene comprar ya.",
           },
           suggested_max_price: { type: "NUMBER" },
           verdicts: {
@@ -1798,7 +1926,7 @@ async function searchProductAcrossWebs(params: {
           verdicts?: Array<{ idx: number; deal_rating?: string; ai_verdict?: string }>;
         }>({
           geminiApiKey: params.geminiApiKey,
-          systemPrompt: "Analista de precios en tiendas de España. Responde conciso en JSON válido.",
+          systemPrompt: "Analista de precios en Chollómetro y tiendas de España. Responde conciso en JSON válido.",
           contents: [{
             role: "user",
             parts: [{ text: `Producto buscado: "${watch.query}"${watch.max_price ? ` (tope ${watch.max_price} €)` : ""}. Ofertas encontradas:\n${JSON.stringify(compactForAi)}` }],
@@ -1837,10 +1965,30 @@ async function searchProductAcrossWebs(params: {
       }
       const aiInfo = aiByIdx.get(i);
       const meetsTarget = Boolean(watch.max_price && offer.price !== null && offer.price <= watch.max_price);
-      const isHot = Boolean(aiInfo?.deal_rating === "chollazo" || meetsTarget);
-      const fallbackVerdict = meetsTarget
-        ? `Por debajo de tu tope (${watch.max_price} €) en ${offer.store}`
-        : `Disponible en ${offer.store}`;
+      const isChollo = offer.source_site === "Chollómetro";
+      const realTemp = isChollo ? Math.max(0, offer.temperature || 0) : 0;
+      const isHot = Boolean(aiInfo?.deal_rating === "chollazo" || meetsTarget || realTemp >= 150);
+
+      let richVerdict = "";
+      if (isChollo) {
+        const parts: string[] = [];
+        if (meetsTarget) parts.push(`🎯 Bajo tu tope (${watch.max_price} €)`);
+        parts.push(`Chollómetro`);
+        if (realTemp > 0) parts.push(`🔥 ${realTemp}°`);
+        if (offer.next_best_price && offer.price && offer.next_best_price > offer.price) {
+          const pct = Math.round(((offer.next_best_price - offer.price) / offer.next_best_price) * 100);
+          parts.push(`Antes ${formatEuroPrice(offer.next_best_price)} (-${pct}%)`);
+        }
+        if (offer.store) parts.push(offer.store);
+        if (offer.voucher_code) parts.push(`Cupón: ${offer.voucher_code}`);
+        richVerdict = parts.join(" · ");
+      } else {
+        richVerdict = aiInfo?.ai_verdict || (
+          meetsTarget
+            ? `🎯 Por debajo de tu tope (${watch.max_price} €) en ${offer.store}`
+            : `Disponible en ${offer.store}`
+        );
+      }
 
       const dbRecord = {
         radar_id: isPersistedWatch ? watch.id : null,
@@ -1850,10 +1998,10 @@ async function searchProductAcrossWebs(params: {
         price_text: offer.price_text,
         store: offer.store,
         category: "producto",
-        temperature: isHot ? 150 : 100,
+        temperature: realTemp,
         url: offer.link,
         image_url: offer.image_url,
-        ai_verdict: aiInfo?.ai_verdict || fallbackVerdict,
+        ai_verdict: richVerdict,
         is_hot: isHot,
         published_at: offer.published_at,
         found_at: nowIso,
@@ -2545,51 +2693,124 @@ function cleanJinaTweetBlock(rawBlock: string, handle: string): string {
   return s.slice(0, 1600);
 }
 
-async function fetchJinaXStatusDetail(
+async function hydrateTweetById(
   handle: string,
   tweetId: string,
-): Promise<{ content: string; postedAt: string | null } | null> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 9000);
-  try {
-    const res = await fetch(`https://r.jina.ai/https://x.com/${encodeURIComponent(handle)}/status/${encodeURIComponent(tweetId)}`, {
-      signal: ctrl.signal,
-      headers: { "User-Agent": "Mozilla/5.0 GemeloDigital/6.1" },
-    });
-    if (!res.ok) return null;
-    const md = await res.text();
-    const pubMatch = md.match(/Published Time:\s*([^\n\r]+)/i);
-    const postedAt = pubMatch && !Number.isNaN(Date.parse(pubMatch[1].trim()))
-      ? new Date(pubMatch[1].trim()).toISOString()
-      : null;
-    const bodyMatch = md.match(/on X:\s*"([\s\S]*?)"\s*(?:\/\s*X|\n|$)/i)
-      ?? md.match(/Markdown Content:\s*([\s\S]*?)(?:\n## Post\b|\n## Log in\b|$)/i);
-    let content = (bodyMatch ? bodyMatch[1] : md)
-      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, " $1 ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (content.length < 15) return null;
-    return { content: content.slice(0, 2200), postedAt };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  profileId: string,
+): Promise<CryptoXPostItem | null> {
+  const cleanHandle = handle.replace(/^@/, "").trim();
+  const handleLower = cleanHandle.toLowerCase();
+
+  // 1. Primario: api.fxtwitter.com
+  {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(cleanHandle)}/status/${encodeURIComponent(tweetId)}`, {
+        signal: ctrl.signal,
+        headers: { "User-Agent": BROWSER_UA },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { tweet?: Record<string, unknown> };
+        const tweet = data?.tweet;
+        if (tweet) {
+          const authorObj = (tweet.author && typeof tweet.author === "object") ? (tweet.author as Record<string, unknown>) : null;
+          const authorSn = String(authorObj?.screen_name || "").replace(/^@/, "").toLowerCase();
+          if (authorSn && authorSn !== handleLower) {
+            return null;
+          }
+          let text = String(tweet.text || "").trim();
+          const quoteObj = (tweet.quote && typeof tweet.quote === "object") ? (tweet.quote as Record<string, unknown>) : null;
+          if (quoteObj?.text) {
+            const qAuthorObj = (quoteObj.author && typeof quoteObj.author === "object") ? (quoteObj.author as Record<string, unknown>) : null;
+            const qAuthor = String(qAuthorObj?.screen_name || "").replace(/^@/, "");
+            const qPrefix = qAuthor ? `[Cita a @${qAuthor}]` : "[Cita]";
+            text = `${text}\n${qPrefix}: ${String(quoteObj.text).trim()}`;
+          }
+          const rawDate = String(tweet.created_at || "");
+          const postedMs = rawDate ? Date.parse(rawDate) : Number.NaN;
+          if (text) {
+            return {
+              profile_id: profileId,
+              tweet_id: String(tweet.id || tweetId),
+              handle: handleLower,
+              content: text.slice(0, 2400),
+              posted_at: !Number.isNaN(postedMs) ? new Date(postedMs).toISOString() : "",
+              url: String(tweet.url || `https://x.com/${cleanHandle}/status/${tweetId}`),
+              likes: Number(tweet.likes || 0) || 0,
+              retweets: Number(tweet.retweets || 0) || 0,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fallback below
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  // 2. Fallback: cdn.syndication.twimg.com/tweet-result
+  {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(tweetId)}&token=a`, {
+        signal: ctrl.signal,
+        headers: { "User-Agent": BROWSER_UA },
+      });
+      if (res.ok) {
+        const tw = (await res.json()) as Record<string, unknown>;
+        const userObj = (tw.user && typeof tw.user === "object") ? (tw.user as Record<string, unknown>) : null;
+        const userSn = String(userObj?.screen_name || "").replace(/^@/, "").toLowerCase();
+        if (userSn && userSn !== handleLower) {
+          return null;
+        }
+        const text = String(tw.text || tw.full_text || "").trim();
+        const rawDate = String(tw.created_at || "");
+        const postedMs = rawDate ? Date.parse(rawDate) : Number.NaN;
+        if (text) {
+          return {
+            profile_id: profileId,
+            tweet_id: String(tw.id_str || tweetId),
+            handle: handleLower,
+            content: text.slice(0, 2400),
+            posted_at: !Number.isNaN(postedMs) ? new Date(postedMs).toISOString() : "",
+            url: `https://x.com/${cleanHandle}/status/${tweetId}`,
+            likes: Number(tw.favorite_count || 0) || 0,
+            retweets: Number(tw.retweet_count || 0) || 0,
+          };
+        }
+      }
+    } catch {
+      // Ignore
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
 }
 
-async function fetchTweetsFromJinaX(
+async function parseJinaMarkdownFallback(
   profile: { id: string; handle: string },
+  nowMs: number,
+  cutoffMs: number,
 ): Promise<CryptoXPostItem[]> {
   const handle = profile.handle.replace(/^@/, "").trim();
   const handleLower = handle.toLowerCase();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 14000);
+  const timer = setTimeout(() => ctrl.abort(), 18000);
   let md = "";
   try {
     const res = await fetch(`https://r.jina.ai/https://x.com/${encodeURIComponent(handle)}`, {
       signal: ctrl.signal,
-      headers: { "User-Agent": "Mozilla/5.0 GemeloDigital/6.1" },
+      headers: {
+        "User-Agent": BROWSER_UA,
+        "X-No-Cache": "true",
+        "X-Wait-For-Selector": "article",
+        "X-Timeout": "16",
+      },
     });
     if (!res.ok) return [];
     md = await res.text();
@@ -2609,16 +2830,23 @@ async function fetchTweetsFromJinaX(
     .map((b) => b.trim())
     .filter((b) => b.startsWith("*"));
 
-  const nowMs = Date.now();
-  const cutoffMs = nowMs - CRYPTO_X_MAX_AGE_MS;
   const out: CryptoXPostItem[] = [];
-  let expandedCount = 0;
-
   for (const block of rawBlocks.slice(0, 18)) {
     const isPinned = /^\*\s+Pinned\b/i.test(block);
     const statusMatch = block.match(/https?:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]+\/status\/(\d+)/i);
     const tweetId = statusMatch ? statusMatch[1] : "";
     const statusUrl = statusMatch ? statusMatch[0] : `https://x.com/${handle}`;
+
+    if (tweetId) {
+      const hydrated = await hydrateTweetById(handle, tweetId, profile.id);
+      if (hydrated) {
+        const pMs = hydrated.posted_at ? Date.parse(hydrated.posted_at) : Number.NaN;
+        if (!Number.isNaN(pMs) && pMs < cutoffMs) continue;
+        if (!hydrated.posted_at) hydrated.posted_at = new Date(nowMs).toISOString();
+        out.push(hydrated);
+        continue;
+      }
+    }
 
     const timeLinkMatch = block.match(/\[(\d+\s*[smhd]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}(?:,\s*\d{4})?)\]\(https?:\/\/(?:x|twitter)\.com\/[^)]+\)/i);
     let postedIso = timeLinkMatch ? parseXRelativeOrShortDate(timeLinkMatch[1], nowMs) : null;
@@ -2627,26 +2855,10 @@ async function fetchTweetsFromJinaX(
       if (bareTimeMatch) postedIso = parseXRelativeOrShortDate(bareTimeMatch[1], nowMs);
     }
 
-    if (postedIso && Date.parse(postedIso) < cutoffMs) {
-      continue;
-    }
-    if (isPinned && !postedIso) {
-      // Un-dated pinned posts on X are frequently months/years old; skip unless clearly dated <= 7d
-      continue;
-    }
-
-    let content = cleanJinaTweetBlock(block, handle);
-    const needsExpand = Boolean(tweetId) && (/\bShow more\b/i.test(block) || !postedIso) && expandedCount < 3;
-    if (needsExpand) {
-      expandedCount += 1;
-      const detail = await fetchJinaXStatusDetail(handle, tweetId);
-      if (detail) {
-        if (detail.postedAt) postedIso = detail.postedAt;
-        if (detail.content.length > content.length) content = detail.content;
-      }
-    }
-
     if (postedIso && Date.parse(postedIso) < cutoffMs) continue;
+    if (isPinned && !postedIso) continue;
+
+    const content = cleanJinaTweetBlock(block, handle);
     if (!content || content.length < 25) continue;
 
     const finalId = tweetId || `jina_${handleLower}_${stablePostHash(content.slice(0, 140))}`;
@@ -2663,6 +2875,67 @@ async function fetchTweetsFromJinaX(
   }
 
   return out;
+}
+
+async function fetchTweetsFromJinaX(
+  profile: { id: string; handle: string },
+): Promise<CryptoXPostItem[]> {
+  const handle = profile.handle.replace(/^@/, "").trim();
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - CRYPTO_X_MAX_AGE_MS;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 18000);
+  const candidateIds: string[] = [];
+  try {
+    const res = await fetch(`https://r.jina.ai/https://x.com/${encodeURIComponent(handle)}`, {
+      signal: ctrl.signal,
+      headers: {
+        "User-Agent": BROWSER_UA,
+        "X-No-Cache": "true",
+        "X-Wait-For-Selector": "article",
+        "X-Return-Format": "html",
+        "X-Timeout": "15",
+      },
+    });
+    if (res.ok) {
+      const htmlText = await res.text();
+      const escapedHandle = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ownMatches = Array.from(htmlText.matchAll(new RegExp(`/${escapedHandle}/status/(\\d+)`, "gi")), (m) => m[1]);
+      const anyMatches = Array.from(htmlText.matchAll(/\/status\/(\d+)/gi), (m) => m[1]);
+      const seen = new Set<string>();
+      for (const tid of [...ownMatches, ...anyMatches]) {
+        if (!seen.has(tid)) {
+          seen.add(tid);
+          candidateIds.push(tid);
+        }
+      }
+    }
+  } catch {
+    // Fallback below
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (candidateIds.length > 0) {
+    candidateIds.sort((a, b) => (BigInt(b) > BigInt(a) ? 1 : BigInt(b) < BigInt(a) ? -1 : 0));
+    const targetIds = candidateIds.slice(0, 10);
+    const hydrated = await Promise.all(targetIds.map((tid) => hydrateTweetById(handle, tid, profile.id)));
+    const valid: CryptoXPostItem[] = [];
+    for (const item of hydrated) {
+      if (!item) continue;
+      const pMs = item.posted_at ? Date.parse(item.posted_at) : Number.NaN;
+      if (!Number.isNaN(pMs) && pMs < cutoffMs) continue;
+      if (!item.posted_at) item.posted_at = new Date(nowMs).toISOString();
+      valid.push(item);
+    }
+    if (valid.length > 0) {
+      valid.sort((a, b) => (b.posted_at || "").localeCompare(a.posted_at || ""));
+      return valid;
+    }
+  }
+
+  return await parseJinaMarkdownFallback(profile, nowMs, cutoffMs);
 }
 
 async function fetchTweetsFromSyndication(
@@ -2859,6 +3132,16 @@ async function refreshCryptoXDigest(
       fetchedPosts.map((p) => ({ ...p, fetched_at: nowIso })),
       { onConflict: "tweet_id" },
     );
+    const handlesWithRealIds = Array.from(
+      new Set(fetchedPosts.filter((p) => /^\d+$/.test(p.tweet_id)).map((p) => p.handle)),
+    );
+    for (const hClean of handlesWithRealIds) {
+      try {
+        await supabase.from("crypto_x_posts").delete().eq("handle", hClean).like("tweet_id", `jina_${hClean}_%`);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
   }
   for (const prof of profiles) {
     await supabase.from("crypto_x_profiles").update({ last_fetched_at: nowIso }).eq("id", prof.id);
@@ -2922,27 +3205,28 @@ async function refreshCryptoXDigest(
       market_sentiment: { type: "STRING", enum: ["alcista", "bajista", "mixto", "neutral"] },
       headline: {
         type: "STRING",
-        description: "Titular predictivo ultra conciso en español (máx 95 caracteres) resumiendo qué se espera que ocurra ahora en el mercado crypto.",
+        description: "Titular predictivo ultra conciso en español (máx 95 caracteres) sobre qué va a acontecer ahora en el mercado crypto.",
       },
       bullets: {
         type: "ARRAY",
         items: { type: "STRING" },
-        description: "3 a 5 bullets breves y directos en español centrados en predicciones y próximos movimientos del mercado (escenario principal BTC, escenario ETH/Altcoins, catalizadores inmediatos y riesgo/invalidación). Cita @handle.",
+        description: "3 a 4 bullets prospectivos y sintéticos en español sobre lo que va a ocurrir próximamente (escenario BTC, ETH/Altcoins, catalizadores inmediatos y consenso o divergencia entre analistas). Prohibido resumir post por post.",
       },
       predictions: {
         type: "ARRAY",
-        description: "3 a 6 predicciones estructuradas cubriendo BTC, ETH, SOL/Alts y Mercado general.",
+        description: "3 a 6 predicciones estructuradas ordenadas de más inminente (24-72h, Esta semana) a medio/largo plazo, cubriendo BTC, ETH, SOL/Altcoins y Macro si hay señal real.",
         items: {
           type: "OBJECT",
           properties: {
             ticker: { type: "STRING" },
             bias: { type: "STRING", enum: ["alcista", "bajista", "neutral"] },
-            scenario: { type: "STRING", description: "1 frase concisa de qué predicen que va a suceder próximamente." },
+            scenario: { type: "STRING", description: "1 frase directa de qué se espera que acontezca próximamente." },
             target_or_levels: { type: "STRING", description: "Niveles clave: soportes, resistencias u objetivos." },
-            catalyst: { type: "STRING", description: "Catalizador o condición que activa el movimiento." },
+            catalyst: { type: "STRING", description: "Catalizador próximo o condición que activa el movimiento." },
+            invalidation: { type: "STRING", description: "Nivel o condición que invalida esta predicción." },
             timeframe: { type: "STRING", description: "Ej. 24-72h, Esta semana, Medio plazo." },
             confidence: { type: "STRING", enum: ["alta", "media", "especulativa"] },
-            author_handle: { type: "STRING" },
+            author_handle: { type: "STRING", description: "Analista(s) que respaldan el escenario, ej. RealAlphaWhale o RealAlphaWhale, RoyalKane_X." },
             source_url: { type: "STRING" },
           },
           required: ["ticker", "bias", "scenario", "target_or_levels", "author_handle"],
@@ -2954,7 +3238,7 @@ async function refreshCryptoXDigest(
           type: "OBJECT",
           properties: {
             handle: { type: "STRING" },
-            summary: { type: "STRING", description: "Resumen conciso de la previsión de mercado de este analista." },
+            summary: { type: "STRING", description: "Sesgo y previsión actual de este analista respecto a próximos movimientos." },
             top_tweet_url: { type: "STRING" },
           },
           required: ["handle", "summary"],
@@ -2973,10 +3257,11 @@ async function refreshCryptoXDigest(
   }>({
     geminiApiKey,
     systemPrompt: [
-      `Hoy es ${todayDate}. Eres un estratega crypto senior que sintetiza en español publicaciones recientes de X (por ejemplo @RealAlphaWhale y @RoyalKane_X) para responder qué va a pasar ahora en el mercado.`,
-      "PRIORIDAD ABSOLUTA: predicciones concretas, próximos movimientos esperados, escenarios alcista/bajista, niveles clave (soportes/resistencias/objetivos), catalizadores macro o de liquidez y señales de invalidación para BTC, ETH y Altcoins.",
-      "Usa `live_market_prices` para contextualizar los precios actuales reales y descarta cifras viejas fuera de mercado si contradicen la cotización actual o no tienen contexto temporal claro.",
-      "Mantén los bullets resumidos (3 a 5 bullets cortos de alto impacto), cita @handle en cada bullet, ignora autopromoción/sorteos y no inventes datos ni URLs.",
+      `Hoy es ${todayDate}. Eres un estratega crypto senior que consolida en español las señales recientes de X para construir un radar vivo de PREDICCIONES SOBRE LO QUE VA A ACONTECER PRÓXIMAMENTE en el mercado crypto.`,
+      "PROHIBIDO hacer un resumen post por post o empezar frases con 'En su post @X dijo...'. Descarta bromas personales, autobombo sobre aciertos pasados, spam o sorteos.",
+      "Extrae y fusiona únicamente tesis hacia adelante: próximos movimientos esperados, escenarios alcista/bajista, niveles clave (soportes/resistencias/objetivos), catalizadores próximos, invalidación y consenso o divergencia entre analistas.",
+      "Ordena `predictions` de lo más inminente (24-72h, Esta semana) a medio/largo plazo, cubriendo BTC, ETH, SOL/Altcoins y Macro si hay señal real.",
+      "Usa `live_market_prices` para anclar los precios actuales reales y descarta cifras viejas fuera de mercado. No inventes datos ni URLs.",
     ].join(" "),
     contents: [{
       role: "user",
@@ -2984,7 +3269,10 @@ async function refreshCryptoXDigest(
         text: JSON.stringify({
           today: todayDate,
           live_market_prices: liveQuotes,
-          recent_posts: postsForAi,
+          recent_posts: postsForAi.map((p) => ({
+            ...p,
+            content: String(p.content || "").slice(0, 700),
+          })),
         }),
       }],
     }],

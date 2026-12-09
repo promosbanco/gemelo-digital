@@ -17,6 +17,8 @@ function renderOfferRow(offer, maxPrice) {
   const priceNum = offer.price !== null && offer.price !== undefined ? Number(offer.price) : null;
   const priceLabel = offer.price_text || (priceNum ? `${priceNum} €` : "Ver oferta");
   const underTarget = Boolean(maxPrice && priceNum && priceNum <= maxPrice);
+  const temp = Number(offer.temperature) || 0;
+  const isChollometro = String(offer.url || "").includes("chollometro.com");
   const imgHtml = offer.image_url
     ? `<img class="alert-offer-thumb" src="${escapeHtml(sanitizeUrl(offer.image_url))}" alt="" loading="lazy" />`
     : "";
@@ -27,7 +29,9 @@ function renderOfferRow(offer, maxPrice) {
       <div style="flex:1; min-width:0;">
         <div class="alert-offer-title">${escapeHtml(offer.title)}</div>
         <div class="alert-offer-meta">
+          ${isChollometro ? '<span class="badge badge-success">Chollómetro</span>' : ""}
           <span class="badge badge-neutral">${escapeHtml(offer.store || offer.source_site || "Tienda")}</span>
+          ${temp > 0 ? `<span class="badge ${temp >= 200 ? "badge-warning" : "badge-accent"}">🔥 ${temp}°</span>` : ""}
           ${underTarget ? '<span class="badge badge-success">En objetivo</span>' : ""}
         </div>
         ${offer.ai_verdict ? `<div class="alert-offer-verdict">${escapeHtml(offer.ai_verdict)}</div>` : ""}
@@ -61,13 +65,13 @@ function renderAlertsList() {
       const offers = (state.cachedFindingsByRadar[row.id] || [])
         .slice()
         .sort((a, b) => (Number(a.price) || 999999) - (Number(b.price) || 999999))
-        .slice(0, 5);
+        .slice(0, 6);
       const bestOfferPrice = offers[0]?.price ? Number(offers[0].price) : (row.last_price ? Number(row.last_price) : null);
       const hitTarget = Boolean(maxPrice && bestOfferPrice && bestOfferPrice <= maxPrice);
 
       const offersHtml = offers.length > 0
         ? `<div class="alert-offers-list">${offers.map((o) => renderOfferRow(o, maxPrice)).join("")}</div>`
-        : `<div class="item-meta" style="margin-top:8px;">Pulsa <strong>🔍 Buscar en todas las webs</strong> para ver precios actuales.</div>`;
+        : `<div class="item-meta" style="margin-top:8px;">Pulsa <strong>🔍 Buscar en Chollómetro y tiendas</strong> para ver precios actuales.</div>`;
 
       return `
         <article class="item-card ${hitTarget ? "is-highlight" : ""}">
@@ -86,7 +90,7 @@ function renderAlertsList() {
           </div>
 
           <div class="deal-card-actions">
-            <button class="btn btn-primary btn-sm" type="button" data-action="scan-one-deal" data-id="${escapeHtml(row.id)}">🔍 Buscar en todas las webs</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="scan-one-deal" data-id="${escapeHtml(row.id)}">🔍 Buscar en Chollómetro y tiendas</button>
             <div class="btn-group">
               <button class="ghost-pill-btn" type="button" data-action="edit-price" data-id="${escapeHtml(row.id)}">Editar</button>
               <button class="ghost-pill-btn" type="button" data-action="toggle-price" data-id="${escapeHtml(row.id)}" data-active="${row.active}">${row.active ? "Pausar" : "Activar"}</button>
@@ -132,8 +136,8 @@ export async function loadPrices() {
   if (statusEl && state.lastDealsScanAt === 0) {
     const checkedTimes = radars.map((r) => r.last_checked_at).filter(Boolean).sort().reverse();
     statusEl.textContent = checkedTimes[0]
-      ? `Último rastreo: ${formatRelativeScanTime(checkedTimes[0])} · Multi-web`
-      : "Idealo, Amazon, MediaMarkt, PcComponentes y más";
+      ? `Último rastreo: ${formatRelativeScanTime(checkedTimes[0])} · Chollómetro + Idealo + Kelkoo`
+      : "Chollómetro (verificado) + Idealo y Kelkoo";
   }
 
   renderAlertsList();

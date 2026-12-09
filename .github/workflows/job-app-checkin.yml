@@ -1,0 +1,36 @@
+name: Job Check-in Diario App (14:00 y 22:00 UTC)
+
+on:
+  schedule:
+    - cron: "0 14,22 * * *"
+    - cron: "30 14,22 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: "job-app-checkin"
+  cancel-in-progress: false
+
+jobs:
+  app-checkin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Enviar notificación fija de repaso de la app
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
+          FORCE_FLAG: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+        run: python -m jobs.reminders_and_briefing --mode app-checkin $FORCE_FLAG

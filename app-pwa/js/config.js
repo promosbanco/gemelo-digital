@@ -8,7 +8,7 @@ export const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v6.2"
+  PWA_VERSION: "v6.3"
 };
 
 export const isConfigured =
@@ -88,7 +88,7 @@ export const state = {
   // Crypto X
   currentCryptoSubtab: "digest",
   cryptoDigests: [],
-  selectedDigestDate: null,
+  cryptoFilter: "all",
   cryptoProfiles: [],
 
   // Voz & Live

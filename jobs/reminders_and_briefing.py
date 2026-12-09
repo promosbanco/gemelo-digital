@@ -428,11 +428,143 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
     return 0
 
 
+def run_app_checkin(slot: str | None = None, force: bool = False, dry_run: bool = False) -> int:
+    now_utc = datetime.now(timezone.utc)
+    today_utc = now_utc.date().isoformat()
+    resolved_slot = slot if slot in ("14", "22") else ("14" if now_utc.hour < 18 else "22")
+    state_key = f"push_state_app_checkin_{resolved_slot}"
+
+    supabase = get_supabase()
+    if not force and _was_sent_today(supabase, state_key, today_utc):
+        logger.info("Check-in %s:00 UTC ya enviado hoy (%s). Omitiendo.", resolved_slot, today_utc)
+        return 0
+
+    now_madrid = now_utc.astimezone(MADRID_TZ)
+    target_date = now_madrid.date() if resolved_slot == "14" else (now_madrid + timedelta(days=1)).date()
+    start_day_utc = datetime(target_date.year, target_date.month, target_date.day, tzinfo=MADRID_TZ).astimezone(timezone.utc)
+    end_day_utc = start_day_utc + timedelta(days=1)
+
+    events_count = 0
+    next_event_txt = ""
+    try:
+        ev_rows = (
+            supabase.table("agenda_events")
+            .select("title, event_date")
+            .gte("event_date", start_day_utc.isoformat())
+            .lt("event_date", end_day_utc.isoformat())
+            .order("event_date", desc=False)
+            .limit(5)
+            .execute()
+            .data
+            or []
+        )
+        events_count = len(ev_rows)
+        if ev_rows:
+            ev_dt = _parse_iso(ev_rows[0].get("event_date"))
+            hhmm = ev_dt.astimezone(MADRID_TZ).strftime("%H:%M") if ev_dt else ""
+            next_event_txt = f"{hhmm} {ev_rows[0].get('title', '')}".strip()
+    except Exception as exc:
+        logger.debug("Check-in agenda fallo: %s", exc)
+
+    pending_notes = 0
+    try:
+        notes_rows = (
+            supabase.table("inbox_notes")
+            .select("id")
+            .eq("done", False)
+            .limit(50)
+            .execute()
+            .data
+            or []
+        )
+        pending_notes = len(notes_rows)
+    except Exception as exc:
+        logger.debug("Check-in notas fallo: %s", exc)
+
+    crypto_summary = ""
+    try:
+        dig_rows = (
+            supabase.table("crypto_daily_digests")
+            .select("market_sentiment, headline")
+            .order("updated_at", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if dig_rows:
+            sent_icon = {"alcista": "🟢", "bajista": "🔴", "mixto": "🟡", "neutral": "⚪"}.get(
+                str(dig_rows[0].get("market_sentiment") or ""),
+                "₿",
+            )
+            hl = str(dig_rows[0].get("headline") or "").strip()
+            if hl:
+                crypto_summary = f"{sent_icon} Crypto: {hl[:65]}"
+    except Exception as exc:
+        logger.debug("Check-in crypto fallo: %s", exc)
+
+    deals_txt = ""
+    try:
+        radars = (
+            supabase.table("price_radar")
+            .select("product_name, last_price")
+            .eq("active", True)
+            .order("product_name", desc=False)
+            .limit(5)
+            .execute()
+            .data
+            or []
+        )
+        if radars:
+            priced = [r for r in radars if r.get("last_price")]
+            if priced:
+                best_r = priced[0]
+                lp = float(best_r["last_price"])
+                lp_str = f"{int(lp)}€" if lp.is_integer() else f"{lp:.2f}€"
+                deals_txt = f"🏷️ {len(radars)} alertas (ej. {best_r['product_name'][:20]} {lp_str})"
+            else:
+                deals_txt = f"🏷️ {len(radars)} alertas activas"
+    except Exception as exc:
+        logger.debug("Check-in chollos fallo: %s", exc)
+
+    title = (
+        "✨ Repaso 14:00 UTC · Gemelo Digital"
+        if resolved_slot == "14"
+        else "🌙 Repaso 22:00 UTC · Gemelo Digital"
+    )
+    parts: list[str] = []
+    if resolved_slot == "14":
+        parts.append(f"📅 Hoy: {events_count} citas" + (f" (próx {next_event_txt})" if next_event_txt else ""))
+    else:
+        parts.append(f"📅 Mañana: {events_count} citas" + (f" ({next_event_txt})" if next_event_txt else ""))
+    parts.append(f"⏰ {pending_notes} recordatorios")
+    if crypto_summary:
+        parts.append(crypto_summary)
+    if deals_txt:
+        parts.append(deals_txt)
+    parts.append("Échale un vistazo a la app.")
+    body = " · ".join(parts)[:240]
+
+    logger.info("App check-in (%s:00 UTC) -> %s | %s", resolved_slot, title, body)
+    if not dry_run:
+        res = send_push_notification(
+            title=title,
+            body=body,
+            url="./",
+            tag=f"app-checkin-{today_utc}-{resolved_slot}",
+            data={"date_utc": today_utc, "slot": resolved_slot},
+        )
+        if res.get("sent", 0) > 0:
+            _mark_sent_today(supabase, state_key, today_utc)
+    return 0
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    parser = argparse.ArgumentParser(description="Recordatorios, resumen matutino y cierre nocturno Push.")
-    parser.add_argument("--mode", choices=["reminders", "daily-briefing", "evening-wrapup"], required=True)
-    parser.add_argument("--force", action="store_true", help="Ignora comprobación de hora.")
+    parser = argparse.ArgumentParser(description="Recordatorios, resumen matutino, cierre nocturno y check-ins Push.")
+    parser.add_argument("--mode", choices=["reminders", "daily-briefing", "evening-wrapup", "app-checkin"], required=True)
+    parser.add_argument("--slot", choices=["14", "22"], default=None, help="Franja UTC opcional para app-checkin.")
+    parser.add_argument("--force", action="store_true", help="Ignora comprobación de hora/duplicados.")
     parser.add_argument("--dry-run", action="store_true", help="Muestra la salida sin enviar Web Push.")
     args = parser.parse_args()
 
@@ -440,6 +572,8 @@ def main() -> int:
         return run_reminders(dry_run=args.dry_run)
     if args.mode == "evening-wrapup":
         return run_evening_wrapup(force=args.force, dry_run=args.dry_run)
+    if args.mode == "app-checkin":
+        return run_app_checkin(slot=args.slot, force=args.force, dry_run=args.dry_run)
     return run_daily_briefing(force=args.force, dry_run=args.dry_run)
 
 

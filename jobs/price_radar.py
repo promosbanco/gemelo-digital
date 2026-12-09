@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
+import json
 import logging
 import re
 import statistics
@@ -18,8 +20,13 @@ from jobs.send_push import send_push_notification
 
 logger = logging.getLogger("jobs.price_radar")
 
+BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
 DEFAULT_HEADERS = {
-    "User-Agent": "Mozilla/5.0 GemeloDigital/6.2",
+    "User-Agent": BROWSER_UA,
     "Accept-Language": "es-ES,es;q=0.9",
 }
 
@@ -74,17 +81,14 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 
 IDEALO_RE = re.compile(
-    r"!\[Image \d+:\s*([^\]]+)\]\((https://cdn\.idealo\.com/folder/Product/\d+/\d+/(\d+)/[^)]+/([^/)]+)\.jpg)\)([\s\S]{0,450}?desde\s+([\d.,]+)\s*€)",
+    r"!\[Image \d+:\s*([^\]]+)\]\((https://cdn\.idealo\.com/folder/Product/\d+/\d+/(\d+)/[^)]+/([^/)]+)\.jpg)\)((?:(?!\!\[Image)[\s\S]){0,350}?desde\s+([\d.,]+)\s*€)",
     re.IGNORECASE,
 )
 KELKOO_RE = re.compile(
     r"\[!\[Image \d+:\s*([^\]]+)\]\(([^)]+)\)\s+([\s\S]{0,420}?)\]\((https?://[^)]+)\)",
     re.IGNORECASE,
 )
-MEDIAMARKT_RE = re.compile(
-    r"###\s*\[([^\]]+)\]\((https://www\.mediamarkt\.es/es/product/[^)]+\.html)\)([\s\S]{0,1800}?IVA incl\.)",
-    re.IGNORECASE,
-)
+VUE3_DATA_RE = re.compile(r"data-vue3='([^']+)'")
 
 
 def strip_accents_lower(text: str) -> str:
@@ -166,6 +170,9 @@ def parse_idealo_markdown(md: str) -> list[dict[str, Any]]:
             "price_text": format_euro_price(price),
             "store": store_label,
             "source_site": store_label,
+            "temperature": 0,
+            "next_best_price": None,
+            "voucher_code": None,
             "image_url": image_url,
             "published_at": now_iso,
         })
@@ -198,39 +205,149 @@ def parse_kelkoo_markdown(md: str) -> list[dict[str, Any]]:
             "price_text": format_euro_price(price),
             "store": store,
             "source_site": store,
+            "temperature": 0,
+            "next_best_price": None,
+            "voucher_code": None,
             "image_url": image_url,
             "published_at": now_iso,
         })
     return offers
 
 
-def parse_mediamarkt_markdown(md: str) -> list[dict[str, Any]]:
-    if not md:
+def build_chollometro_queries(query: str) -> list[str]:
+    clean = re.sub(r"[\"'´`]+", " ", query or "").strip()
+    clean = re.sub(r"\s+", " ", clean)
+    if not clean:
+        return []
+    variants = [clean]
+    low = strip_accents_lower(clean)
+    if re.search(r"\b(television|televisor|tele)\b", low):
+        tv_var = re.sub(r"\b(televisi[oó]n|televisor|tele)\b", "TV", clean, flags=re.I)
+        tv_var = re.sub(r"\s+", " ", tv_var).strip()
+        if tv_var and tv_var.lower() != clean.lower():
+            variants.append(tv_var)
+    if re.search(r"\bpulgadas\b", low):
+        no_inches = re.sub(r"\bpulgadas\b", "", variants[-1], flags=re.I)
+        no_inches = re.sub(r"\s+", " ", no_inches).strip()
+        if no_inches and all(v.lower() != no_inches.lower() for v in variants):
+            variants.append(no_inches)
+    return variants[:2]
+
+
+def adjust_multi_size_price(title: str, base_price: float, query: str) -> float | None:
+    num_tokens = [t for t in tokenize_clean(query) if t.isdigit()]
+    if not num_tokens:
+        return base_price
+    for num in num_tokens:
+        m = re.search(rf"\b{re.escape(num)}[\"”'*]?\s*(?:a|por|:)\s*(\d[\d.,]*)\s*€", title, re.I)
+        if m:
+            exact = parse_price_number(m.group(1))
+            if exact is not None:
+                return exact
+    return base_price
+
+
+def fetch_chollometro_offers(query: str, timeout_sec: float = 10.0) -> list[dict[str, Any]]:
+    variants = build_chollometro_queries(query)
+    if not variants:
         return []
     offers: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     now_iso = datetime.now(timezone.utc).isoformat()
-    for m in MEDIAMARKT_RE.finditer(md):
-        title = m.group(1).strip()
-        link = m.group(2).strip()
-        block = m.group(3)
-        prices = re.findall(r"(\d{1,5}(?:[.,]\d{2})?),?[–-]?\s*€", block)
-        if not prices:
-            continue
-        price = parse_price_number(prices[-1])
-        if price is None:
-            continue
-        img_m = re.search(r"https://assets\.mmsrg\.com/isr/[^\s)\"']+", block, re.I)
-        offers.append({
-            "guid": stable_deal_guid("mediamarkt", link, title, price),
-            "title": title,
-            "link": link,
-            "price": price,
-            "price_text": format_euro_price(price),
-            "store": "MediaMarkt",
-            "source_site": "MediaMarkt",
-            "image_url": img_m.group(0) if img_m else None,
-            "published_at": now_iso,
-        })
+
+    try:
+        with httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=httpx.Timeout(timeout_sec, connect=5.0)) as client:
+            for variant in variants:
+                try:
+                    resp = http_request_with_retry(
+                        client,
+                        "GET",
+                        f"https://www.chollometro.com/search?q={quote(variant)}&hide_expired=true",
+                        retries=2,
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    for m in VUE3_DATA_RE.finditer(resp.text):
+                        try:
+                            obj = json.loads(html.unescape(m.group(1)))
+                        except Exception:
+                            continue
+                        if obj.get("name") != "ThreadMainListItemNormalizer":
+                            continue
+                        t = (obj.get("props") or {}).get("thread") or {}
+                        if not isinstance(t, dict) or t.get("isExpired") or t.get("isGone"):
+                            continue
+                        tid = str(t.get("threadId") or "")
+                        if not tid or tid in seen_ids:
+                            continue
+                        raw_price = t.get("price")
+                        if raw_price is None:
+                            continue
+                        try:
+                            base_price = round(float(raw_price), 2)
+                        except (TypeError, ValueError):
+                            continue
+                        if base_price <= 0:
+                            continue
+                        title = str(t.get("title") or "").strip()
+                        if not title:
+                            continue
+                        adj_price = adjust_multi_size_price(title, base_price, query)
+                        if adj_price is None:
+                            continue
+                        seen_ids.add(tid)
+
+                        slug = str(t.get("titleSlug") or "").strip()
+                        link = f"https://www.chollometro.com/ofertas/{slug}-{tid}" if slug else f"https://www.chollometro.com/ofertas/{tid}"
+                        merchant = str(((t.get("merchant") or {}).get("merchantName")) or "Chollómetro").strip()
+                        img_obj = t.get("mainImage") if isinstance(t.get("mainImage"), dict) else {}
+                        image_url = None
+                        if img_obj.get("path") and img_obj.get("name") and img_obj.get("ext"):
+                            image_url = (
+                                f"https://static.chollometro.com/{img_obj['path']}/{img_obj['name']}"
+                                f"/re/300x300/qt/60/{img_obj['name']}.{img_obj['ext']}"
+                            )
+                        next_best = None
+                        if t.get("nextBestPrice") is not None:
+                            try:
+                                nb = round(float(t["nextBestPrice"]), 2)
+                                if nb > adj_price:
+                                    next_best = nb
+                            except (TypeError, ValueError):
+                                pass
+                        temp = 0
+                        if t.get("temperature") is not None:
+                            try:
+                                temp = max(0, int(round(float(t["temperature"]))))
+                            except (TypeError, ValueError):
+                                temp = 0
+                        voucher = str(t.get("voucherCode") or "").strip() or None
+                        pub_iso = now_iso
+                        if t.get("publishedAt"):
+                            try:
+                                pub_iso = datetime.fromtimestamp(float(t["publishedAt"]), tz=timezone.utc).isoformat()
+                            except Exception:
+                                pass
+
+                        offers.append({
+                            "guid": f"chollo_{tid}",
+                            "title": title,
+                            "link": link,
+                            "price": adj_price,
+                            "price_text": format_euro_price(adj_price),
+                            "next_best_price": next_best,
+                            "voucher_code": voucher,
+                            "store": merchant,
+                            "source_site": "Chollómetro",
+                            "temperature": temp,
+                            "image_url": image_url,
+                            "published_at": pub_iso,
+                        })
+                except Exception as exc:
+                    logger.debug("Chollómetro fallo para '%s': %s", variant, exc)
+    except Exception as exc:
+        logger.debug("Error cliente Chollómetro: %s", exc)
+
     return offers
 
 
@@ -241,8 +358,7 @@ def filter_and_rank_offers(raw_offers: list[dict[str, Any]], query: str) -> list
     word_tokens = [t for t in q_tokens if not t.isdigit()]
     wants_accessory = any(kw in q_norm for kw in DEAL_ACCESSORY_KEYWORDS)
 
-    scored: list[tuple[int, dict[str, Any]]] = []
-    dedup_keys: set[str] = set()
+    scored_by_key: dict[str, tuple[int, dict[str, Any]]] = {}
 
     for offer in raw_offers:
         price = offer.get("price")
@@ -274,18 +390,24 @@ def filter_and_rank_offers(raw_offers: list[dict[str, Any]], query: str) -> list
         if word_tokens and ((word_hits == 0 and syn_hits == 0) or total_matches < min_word_matches):
             continue
 
-        title_key = "_".join(tokenize_clean(offer["title"])[:5])
-        store_key = strip_accents_lower(str(offer.get("store") or "")).split(".")[0]
-        dedup_key = f"{title_key}|{store_key}|{round(float(price))}"
-        if dedup_key in dedup_keys:
-            continue
-        dedup_keys.add(dedup_key)
-
         score = word_hits * 30 + syn_hits * 15 + len(numeric_tokens) * 25
         if q_norm in t_norm:
             score += 40
-        scored.append((score, offer))
+        if offer.get("source_site") == "Chollómetro":
+            score += 25
+        if int(offer.get("temperature") or 0) >= 100:
+            score += 15
+        if offer.get("next_best_price") and float(offer["next_best_price"]) > float(price):
+            score += 10
 
+        title_key = "_".join(tokenize_clean(offer["title"])[:5])
+        store_key = strip_accents_lower(str(offer.get("store") or "")).split(".")[0]
+        dedup_key = f"{title_key}|{store_key}|{round(float(price))}"
+        prev = scored_by_key.get(dedup_key)
+        if prev is None or (offer.get("source_site") == "Chollómetro" and prev[1].get("source_site") != "Chollómetro") or score > prev[0]:
+            scored_by_key[dedup_key] = (score, offer)
+
+    scored = list(scored_by_key.values())
     if len(scored) >= 3:
         median_price = statistics.median(float(o["price"]) for _, o in scored)
         if median_price >= 150:
@@ -297,24 +419,32 @@ def filter_and_rank_offers(raw_offers: list[dict[str, Any]], query: str) -> list
 
 
 def fetch_offers_across_webs(query: str) -> tuple[list[dict[str, Any]], list[str]]:
-    q_enc = quote(query.strip())
-    q_plus = quote_plus(query.strip())
-    targets = [
-        ("idealo", f"https://www.idealo.es/resultados.html?q={q_enc}", parse_idealo_markdown),
-        ("kelkoo", f"https://www.kelkoo.es/ss-{q_plus}.html", parse_kelkoo_markdown),
-        ("mediamarkt", f"https://www.mediamarkt.es/es/search.html?query={q_enc}", parse_mediamarkt_markdown),
-    ]
+    clean_q = re.sub(r"[\"'´`]+", " ", query or "").strip()
+    clean_q = re.sub(r"\s+", " ", clean_q)
+    q_enc = quote(clean_q)
+    q_plus = quote_plus(clean_q)
 
     raw: list[dict[str, Any]] = []
     sources_ok: list[str] = []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        future_map = {pool.submit(fetch_jina_markdown, url): (name, parser) for name, url, parser in targets}
-        for fut in as_completed(future_map):
-            name, parser = future_map[fut]
-            md = fut.result()
-            if md:
-                sources_ok.append(name)
-                raw.extend(parser(md))
+        fut_chollo = pool.submit(fetch_chollometro_offers, query)
+        fut_idealo = pool.submit(fetch_jina_markdown, f"https://www.idealo.es/resultados.html?q={q_enc}")
+        fut_kelkoo = pool.submit(fetch_jina_markdown, f"https://www.kelkoo.es/ss-{q_plus}.html")
+
+        ch_offers = fut_chollo.result()
+        if ch_offers:
+            sources_ok.append("chollometro")
+            raw.extend(ch_offers)
+
+        idealo_md = fut_idealo.result()
+        if idealo_md:
+            sources_ok.append("idealo")
+            raw.extend(parse_idealo_markdown(idealo_md))
+
+        kelkoo_md = fut_kelkoo.result()
+        if kelkoo_md:
+            sources_ok.append("kelkoo")
+            raw.extend(parse_kelkoo_markdown(kelkoo_md))
 
     return filter_and_rank_offers(raw, query), sorted(sources_ok)
 
@@ -332,7 +462,7 @@ def parse_watch_item(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def check_prices(dry_run: bool = False) -> int:
+def check_prices(dry_run: bool = False, no_push: bool = False) -> int:
     supabase = get_supabase()
     items = supabase.table("price_radar").select("*").eq("active", True).execute().data or []
     watches = [parse_watch_item(r) for r in items if r.get("product_name")]
@@ -372,11 +502,33 @@ def check_prices(dry_run: bool = False) -> int:
         records = []
         for offer in top_offers:
             meets_target = bool(max_price is not None and float(offer["price"]) <= max_price)
-            verdict = (
-                f"Por debajo de tu tope ({int(max_price)} €) en {offer['store']}"
-                if meets_target
-                else f"Disponible en {offer['store']}"
-            )
+            is_chollo = offer.get("source_site") == "Chollómetro"
+            real_temp = max(0, int(offer.get("temperature") or 0)) if is_chollo else 0
+            is_hot = bool(meets_target or real_temp >= 150)
+
+            if is_chollo:
+                v_parts: list[str] = []
+                if meets_target:
+                    v_parts.append(f"🎯 Bajo tu tope ({int(max_price)} €)")
+                v_parts.append("Chollómetro")
+                if real_temp > 0:
+                    v_parts.append(f"🔥 {real_temp}°")
+                nb = offer.get("next_best_price")
+                if nb and float(nb) > float(offer["price"]):
+                    pct = round(((float(nb) - float(offer["price"])) / float(nb)) * 100)
+                    v_parts.append(f"Antes {format_euro_price(float(nb))} (-{pct}%)")
+                if offer.get("store"):
+                    v_parts.append(str(offer["store"]))
+                if offer.get("voucher_code"):
+                    v_parts.append(f"Cupón: {offer['voucher_code']}")
+                verdict = " · ".join(v_parts)
+            else:
+                verdict = (
+                    f"🎯 Por debajo de tu tope ({int(max_price)} €) en {offer['store']}"
+                    if meets_target
+                    else f"Disponible en {offer['store']}"
+                )
+
             records.append({
                 "radar_id": watch["id"],
                 "external_guid": f"{watch['id']}:{offer['guid']}",
@@ -385,23 +537,26 @@ def check_prices(dry_run: bool = False) -> int:
                 "price_text": offer["price_text"],
                 "store": offer["store"],
                 "category": "producto",
-                "temperature": 150 if meets_target else 100,
+                "temperature": real_temp,
                 "url": offer["link"],
                 "image_url": offer["image_url"],
                 "ai_verdict": verdict,
-                "is_hot": meets_target,
+                "is_hot": is_hot,
                 "published_at": offer["published_at"],
                 "found_at": now_iso,
             })
 
         if dry_run:
             logger.info(
-                "[DRY-RUN] '%s' -> mejor precio: %s en %s (%s)",
+                "[DRY-RUN] '%s' -> mejor precio: %s en %s (%s) | %s",
                 watch["query"],
                 best_offer["price_text"],
                 best_offer["store"],
-                best_offer["title"][:70],
+                best_offer["title"][:65],
+                records[0]["ai_verdict"] if records else "",
             )
+            for idx_r, rec in enumerate(records[:5], 1):
+                logger.info("   #%d %s | %s | %s", idx_r, rec["price_text"], rec["ai_verdict"], rec["title"][:65])
         else:
             try:
                 supabase.table("deal_findings").delete().eq("radar_id", watch["id"]).execute()
@@ -420,7 +575,7 @@ def check_prices(dry_run: bool = False) -> int:
             notified_alerts.append((watch, best_offer))
 
     sent_count = 0
-    if notified_alerts and not dry_run:
+    if notified_alerts and not dry_run and not no_push:
         for watch, best in notified_alerts[:3]:
             send_push_notification(
                 title=f"🏷️ Alerta precio · {watch['query'][:32]}",
@@ -439,5 +594,6 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Radar multi-web de alertas personalizadas de productos.")
     parser.add_argument("--dry-run", action="store_true", help="Busca sin modificar BD ni enviar Web Push.")
+    parser.add_argument("--no-push", action="store_true", help="Actualiza BD pero omite notificaciones Push.")
     args = parser.parse_args()
-    raise SystemExit(check_prices(dry_run=args.dry_run))
+    raise SystemExit(check_prices(dry_run=args.dry_run, no_push=args.no_push))

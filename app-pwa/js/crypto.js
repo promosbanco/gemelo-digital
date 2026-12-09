@@ -4,9 +4,26 @@
 
 import { CONFIG, state } from "./config.js";
 import { callEdgeFunction, supabaseClient } from "./auth.js";
-import { escapeHtml, formatDateOnly, formatDateTime, sanitizeUrl } from "./utils.js";
+import { escapeHtml, formatDateTime, formatRelativeScanTime, sanitizeUrl } from "./utils.js";
 import { closeDrawer, showToast } from "./ui.js";
 import { sendToGemini } from "./chat.js";
+
+function normalizeCryptoCategory(ticker) {
+  const t = String(ticker || "").toUpperCase();
+  if (t.includes("BTC") || t.includes("BITCOIN")) return "BTC";
+  if (t.includes("ETH") || t.includes("ETHEREUM")) return "ETH";
+  if (t.includes("MACRO") || t.includes("FED") || t.includes("DXY") || t.includes("MERCADO")) return "Macro";
+  return "Altcoins";
+}
+
+function formatAuthorHandles(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((part) => part.trim().replace(/^@/, ""))
+    .filter(Boolean)
+    .map((h) => `@${escapeHtml(h)}`)
+    .join(", ");
+}
 
 function switchCryptoSubtab(subtab) {
   state.currentCryptoSubtab = subtab;
@@ -18,34 +35,25 @@ function switchCryptoSubtab(subtab) {
 }
 
 function renderCryptoDigestView() {
-  const pillsEl = document.getElementById("crypto-date-pills");
+  const statusEl = document.getElementById("crypto-status-bar");
+  const pillsEl = document.getElementById("crypto-filter-pills");
   const containerEl = document.getElementById("crypto-digest-container");
   if (!pillsEl || !containerEl) return;
 
   const digests = state.cryptoDigests || [];
   if (digests.length === 0) {
+    if (statusEl) statusEl.textContent = "Actualización automática 11:00 y 21:00 UTC";
     pillsEl.innerHTML = "";
     containerEl.innerHTML = `
       <div class="empty-box">
-        Aún no hay resumen diario generado.<br>
-        Pulsa <strong>↻ Analizar hoy</strong> arriba para analizar los últimos tweets de tus perfiles de X.
+        Aún no hay predicciones generadas.<br>
+        Pulsa <strong>↻ Actualizar</strong> arriba para analizar las últimas señales de tus perfiles de X.
       </div>
     `;
     return;
   }
 
-  if (!state.selectedDigestDate || !digests.some((d) => d.digest_date === state.selectedDigestDate)) {
-    state.selectedDigestDate = digests[0].digest_date;
-  }
-
-  pillsEl.innerHTML = digests
-    .map((d) => {
-      const active = d.digest_date === state.selectedDigestDate;
-      return `<button type="button" class="filter-pill ${active ? "is-active" : ""}" data-digest-date="${escapeHtml(d.digest_date)}">${escapeHtml(formatDateOnly(d.digest_date))}</button>`;
-    })
-    .join("");
-
-  const digest = digests.find((d) => d.digest_date === state.selectedDigestDate) || digests[0];
+  const digest = digests[0];
   const sentimentMap = {
     alcista: { label: "🟢 Alcista", cls: "badge-success" },
     bajista: { label: "🔴 Bajista", cls: "badge-danger" },
@@ -54,9 +62,37 @@ function renderCryptoDigestView() {
   };
   const sent = sentimentMap[digest.market_sentiment] || sentimentMap.neutral;
 
+  if (statusEl) {
+    const updatedLabel = formatRelativeScanTime(digest.updated_at || digest.created_at);
+    statusEl.textContent = `Actualizado ${updatedLabel} · Auto 11:00 y 21:00 UTC · ${digest.posts_analyzed || 0} señales`;
+  }
+
   const bullets = Array.isArray(digest.bullets) ? digest.bullets : [];
   const predictions = Array.isArray(digest.predictions) ? digest.predictions : [];
   const byProfile = Array.isArray(digest.by_profile) ? digest.by_profile : [];
+
+  const availableGroups = ["all"];
+  for (const p of predictions) {
+    const grp = normalizeCryptoCategory(p.ticker);
+    if (!availableGroups.includes(grp)) availableGroups.push(grp);
+  }
+  if (!availableGroups.includes(state.cryptoFilter)) {
+    state.cryptoFilter = "all";
+  }
+
+  const filterLabels = { all: "Todas", BTC: "BTC", ETH: "ETH", Altcoins: "Altcoins", Macro: "Macro" };
+  pillsEl.innerHTML = predictions.length > 0
+    ? availableGroups
+        .map((grp) => {
+          const active = state.cryptoFilter === grp;
+          return `<button type="button" class="filter-pill ${active ? "is-active" : ""}" data-crypto-filter="${escapeHtml(grp)}">${escapeHtml(filterLabels[grp] || grp)}</button>`;
+        })
+        .join("")
+    : "";
+
+  const filteredPredictions = state.cryptoFilter === "all"
+    ? predictions
+    : predictions.filter((p) => normalizeCryptoCategory(p.ticker) === state.cryptoFilter);
 
   const bulletsHtml = bullets.length > 0
     ? `<ul class="digest-bullets">${bullets
@@ -65,27 +101,32 @@ function renderCryptoDigestView() {
           return `<li>${formatted}</li>`;
         })
         .join("")}</ul>`
-    : '<div class="item-meta">Sin bullets generados.</div>';
+    : '<div class="item-meta">Sin síntesis disponible.</div>';
 
-  const predictionsHtml = predictions.length > 0
+  const predictionsHtml = filteredPredictions.length > 0
     ? `
       <div class="soft-card">
         <div class="row-between" style="margin-bottom:8px;">
-          <span class="micro-label">🎯 Predicciones y qué puede pasar</span>
-          <span class="micro-label">${predictions.length} escenarios</span>
+          <span class="micro-label">🔮 Predicciones próximas a acontecer</span>
+          <span class="micro-label">${filteredPredictions.length} escenarios</span>
         </div>
         <div class="prediction-grid">
-          ${predictions
+          ${filteredPredictions
             .map((p) => {
               const biasCls = p.bias === "alcista" ? "badge-success" : p.bias === "bajista" ? "badge-danger" : "badge-neutral";
               const biasLabel = p.bias === "alcista" ? "🟢 Alcista" : p.bias === "bajista" ? "🔴 Bajista" : "⚪ Neutral";
               const safeUrl = sanitizeUrl(p.source_url);
+              const hasStatusUrl = safeUrl !== "#" && /\/status\/\d+/.test(safeUrl);
               const scenarioHtml = p.scenario
                 ? `<div class="prediction-scenario">${escapeHtml(p.scenario)}</div>`
                 : "";
               const catalystHtml = p.catalyst
                 ? `<div class="prediction-catalyst">⚡ ${escapeHtml(p.catalyst)}</div>`
                 : "";
+              const invalidationHtml = p.invalidation
+                ? `<div class="prediction-invalidation">🛡️ Invalidación: ${escapeHtml(p.invalidation)}</div>`
+                : "";
+              const authorsHtml = formatAuthorHandles(p.author_handle) || "@radar";
               return `
                 <div class="prediction-card">
                   <div class="row-between">
@@ -96,12 +137,13 @@ function renderCryptoDigestView() {
                     <span class="badge ${biasCls}">${biasLabel}</span>
                   </div>
                   ${scenarioHtml}
-                  <div class="item-meta" style="margin-top:6px;">Niveles: <strong>${escapeHtml(p.target_or_levels || "—")}</strong></div>
+                  <div class="item-meta" style="margin-top:6px;">🎯 Niveles clave: <strong>${escapeHtml(p.target_or_levels || "—")}</strong></div>
                   ${catalystHtml}
-                  <div class="item-meta" style="font-size:12px; margin-top:6px;">
-                    @${escapeHtml(String(p.author_handle || "").replace(/^@/, ""))}
+                  ${invalidationHtml}
+                  <div class="item-meta" style="font-size:11.5px; margin-top:7px;">
+                    Respaldo: ${authorsHtml}
                     ${p.confidence ? ` · Confianza ${escapeHtml(p.confidence)}` : ""}
-                    ${safeUrl !== "#" ? ` · <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Ver tweet ↗</a>` : ""}
+                    ${hasStatusUrl ? ` · <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Fuente ↗</a>` : ""}
                   </div>
                 </div>
               `;
@@ -110,12 +152,12 @@ function renderCryptoDigestView() {
         </div>
       </div>
     `
-    : "";
+    : `<div class="empty-box">No hay predicciones en esta categoría ahora mismo.</div>`;
 
   const byProfileHtml = byProfile.length > 0
     ? `
       <details class="soft-card details-block">
-        <summary>Desglose por perfil (${byProfile.length})</summary>
+        <summary>Sesgo por perfil seguido (${byProfile.length})</summary>
         <div class="list-stack" style="margin-top:10px;">
           ${byProfile
             .map((bp) => {
@@ -124,7 +166,7 @@ function renderCryptoDigestView() {
                 <div class="soft-card" style="background:var(--bg-elevated); padding:10px 12px;">
                   <div class="row-between">
                     <strong>@${escapeHtml(String(bp.handle || "").replace(/^@/, ""))}</strong>
-                    ${safeUrl !== "#" ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:var(--accent); text-decoration:none;">Tweet ↗</a>` : ""}
+                    ${safeUrl !== "#" ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:var(--accent); text-decoration:none;">Perfil/Post ↗</a>` : ""}
                   </div>
                   <div class="item-meta">${escapeHtml(bp.summary)}</div>
                 </div>
@@ -140,9 +182,9 @@ function renderCryptoDigestView() {
     <article class="soft-card is-accent">
       <div class="row-between">
         <span class="badge ${sent.cls}">${sent.label}</span>
-        <span class="micro-label">${digest.posts_analyzed || 0} posts analizados</span>
+        <span class="micro-label">${digest.posts_analyzed || 0} señales analizadas</span>
       </div>
-      <div class="micro-label" style="margin-top:10px;">Previsión del mercado · Qué esperar</div>
+      <div class="micro-label" style="margin-top:10px;">Qué se espera ahora en el mercado</div>
       <h3 class="item-title" style="font-size:17px; margin-top:4px;">${escapeHtml(digest.headline)}</h3>
       ${bulletsHtml}
       <div style="margin-top:12px;">
@@ -155,7 +197,7 @@ function renderCryptoDigestView() {
 
   document.getElementById("ask-gemini-crypto-btn")?.addEventListener("click", () => {
     sendToGemini({
-      text: `Profundiza en las predicciones Crypto del ${digest.digest_date} ("${digest.headline}"). Dame escenario alcista, escenario bajista, niveles de invalidación y catalizadores clave a vigilar ahora en BTC, ETH y altcoins.`
+      text: `Profundiza en las predicciones Crypto actuales ("${digest.headline}"). Dame escenario alcista, escenario bajista, niveles de invalidación y catalizadores clave a vigilar ahora en BTC, ETH y altcoins.`
     });
   });
 }
@@ -196,7 +238,7 @@ function renderCryptoProfiles() {
 export async function loadCryptoX() {
   if (!supabaseClient) return;
   const [digRes, profRes] = await Promise.all([
-    supabaseClient.from("crypto_daily_digests").select("*").order("digest_date", { ascending: false }).limit(7),
+    supabaseClient.from("crypto_daily_digests").select("*").order("updated_at", { ascending: false }).limit(1),
     supabaseClient.from("crypto_x_profiles").select("*").order("active", { ascending: false }).order("handle", { ascending: true })
   ]);
 
@@ -212,27 +254,27 @@ export async function refreshCryptoXNow() {
   const containerEl = document.getElementById("crypto-digest-container");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Analizando...";
+    btn.textContent = "Actualizando...";
   }
   if (containerEl && state.cryptoDigests.length === 0) {
-    containerEl.innerHTML = '<div class="empty-box">Leyendo tweets y generando resumen diario con Gemini...</div>';
+    containerEl.innerHTML = '<div class="empty-box">Leyendo señales en X y generando predicciones con Gemini...</div>';
   }
   try {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
     const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "refresh_crypto_x", timezone });
-    state.selectedDigestDate = res.digest?.digest_date || null;
+    state.cryptoFilter = "all";
     await loadCryptoX();
     if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-      showToast(`Análisis listo (${res.posts_analyzed || 0} posts). Aviso: ${res.warnings[0]}`);
+      showToast(`Predicciones actualizadas (${res.posts_analyzed || 0} señales). Aviso: ${res.warnings[0]}`);
     } else {
-      showToast(`Resumen diario listo (${res.posts_analyzed || 0} posts analizados).`);
+      showToast(`Predicciones actualizadas (${res.posts_analyzed || 0} señales analizadas).`);
     }
   } catch (err) {
     showToast(err.message);
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "↻ Analizar hoy";
+      btn.textContent = "↻ Actualizar";
     }
   }
 }
@@ -248,10 +290,10 @@ export function initCrypto() {
     refreshCryptoXNow();
   });
 
-  document.getElementById("crypto-date-pills")?.addEventListener("click", (ev) => {
-    const pill = ev.target.closest("[data-digest-date]");
+  document.getElementById("crypto-filter-pills")?.addEventListener("click", (ev) => {
+    const pill = ev.target.closest("[data-crypto-filter]");
     if (!pill) return;
-    state.selectedDigestDate = pill.getAttribute("data-digest-date");
+    state.cryptoFilter = pill.getAttribute("data-crypto-filter") || "all";
     renderCryptoDigestView();
   });
 
