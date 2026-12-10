@@ -1829,6 +1829,12 @@ body {
   background: var(--bg-surface);
 }
 
+.drawer-nav-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .drawer-conv-row {
   display: flex;
   align-items: center;
@@ -2130,4 +2136,187 @@ body {
     border-radius: 24px;
     padding: 18px 22px 22px;
   }
+}
+
+/* Aspecto (Notas personales limpias y legibles) */
+.aspect-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.aspect-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.aspect-search-icon {
+  position: absolute;
+  left: 14px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.aspect-search-input {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: var(--radius-pill);
+  padding: 10px 14px 10px 38px;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.3;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.aspect-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.aspect-search-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+.aspect-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.aspect-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 16px 18px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.aspect-card:hover {
+  border-color: var(--border-strong);
+}
+
+.aspect-card:active {
+  transform: scale(0.992);
+}
+
+.aspect-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.aspect-date {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.01em;
+}
+
+.aspect-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.aspect-badge-nota {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.aspect-badge-rayada {
+  background: rgba(139, 92, 246, 0.12);
+  color: #7c3aed;
+}
+
+[data-theme="dark"] .aspect-badge-rayada {
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+}
+
+.aspect-card-body {
+  font-size: 15.5px;
+  line-height: 1.62;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.aspect-read-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.aspect-read-date {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.aspect-read-body {
+  font-size: 16px;
+  line-height: 1.72;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 6px 2px 12px;
+}
+
+.aspect-read-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.aspect-editor-controls input,
+.aspect-editor-controls select {
+  font-size: 16px;
+}
+
+.aspect-textarea {
+  min-height: 210px;
+  font-size: 16px !important;
+  line-height: 1.65;
+  padding: 14px 16px !important;
+  border-radius: 16px !important;
+  resize: vertical;
+}
+
+.aspect-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.aspect-word-count {
+  font-size: 12px;
+  color: var(--text-muted);
 }

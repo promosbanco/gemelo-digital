@@ -114,6 +114,7 @@ export function switchTab(tabName) {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.toggle("is-active", btn.getAttribute("data-tab") === tabName);
   });
+  document.getElementById("drawer-aspecto-btn")?.classList.toggle("is-active", tabName === "aspecto");
 
   const topbarTitle = document.getElementById("topbar-title");
   const modelWrap = document.getElementById("model-picker-wrap");
@@ -127,7 +128,7 @@ export function switchTab(tabName) {
   if (primaryBtn) {
     primaryBtn.classList.toggle("hidden", tabName === "running");
     primaryBtn.innerHTML = tabName === "voice" ? NEW_CHAT_SVG : PLUS_SVG;
-    primaryBtn.title = tabName === "voice" ? "Nuevo chat" : "Añadir";
+    primaryBtn.title = tabName === "voice" ? "Nuevo chat" : tabName === "aspecto" ? "Nueva nota" : "Añadir";
   }
   if (mainScroll) mainScroll.scrollTop = 0;
 
@@ -492,5 +493,9 @@ export function initUiShell() {
   document.getElementById("drawer-briefing-btn")?.addEventListener("click", () => {
     closeDrawer();
     openDailyBriefingModal();
+  });
+  document.getElementById("drawer-aspecto-btn")?.addEventListener("click", () => {
+    closeDrawer();
+    switchTab("aspecto");
   });
 }

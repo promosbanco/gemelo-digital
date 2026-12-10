@@ -34,7 +34,8 @@ export const STORAGE_KEYS = {
   THEME: "gemelo_theme_v1",
   MODEL_MODE: "gemelo_model_mode_v1",
   SAVED_DEALS: "gemelo_saved_deals_v1",
-  DATA_CACHE: "gemelo_data_cache_v2"
+  DATA_CACHE: "gemelo_data_cache_v2",
+  ASPECT_NOTES: "gemelo_aspect_notes_v1"
 };
 
 export const TAB_TITLES = {
@@ -42,7 +43,8 @@ export const TAB_TITLES = {
   agenda: "Agenda",
   running: "Running",
   prices: "Alertas",
-  crypto: "Crypto X"
+  crypto: "Crypto X",
+  aspecto: "Aspecto"
 };
 
 function getLocalYmd(dateObj = new Date()) {
@@ -90,6 +92,11 @@ export const state = {
   cryptoDigests: [],
   cryptoFilter: "all",
   cryptoProfiles: [],
+
+  // Aspecto (Notas personales)
+  cachedAspectNotes: [],
+  aspectFilter: "all",
+  aspectSearchQuery: "",
 
   // Voz & Live
   isLiveVoiceOpen: false,

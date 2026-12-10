@@ -321,6 +321,28 @@
           <div id="crypto-profiles-list" class="list-stack"></div>
         </div>
       </section>
+
+      <!-- SECCIÓN DISCRETA: ASPECTO (NOTAS PERSONALES) -->
+      <section id="tab-aspecto" class="tab-panel hidden">
+        <div class="aspect-toolbar">
+          <div class="segmented" id="aspect-filter-switch" role="tablist" aria-label="Filtrar notas">
+            <button type="button" class="seg-btn is-active" data-aspect-filter="all">Todas <span id="aspect-count-all" class="seg-count">0</span></button>
+            <button type="button" class="seg-btn" data-aspect-filter="nota">Notas <span id="aspect-count-nota" class="seg-count">0</span></button>
+            <button type="button" class="seg-btn" data-aspect-filter="rayada">Rayadas <span id="aspect-count-rayada" class="seg-count">0</span></button>
+          </div>
+          <button id="aspect-new-btn" class="btn btn-primary btn-sm" type="button">+ Nueva</button>
+        </div>
+
+        <div class="aspect-search-wrap">
+          <svg class="aspect-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+          </svg>
+          <input id="aspect-search-input" class="aspect-search-input" type="search" placeholder="Buscar en tus notas..." autocomplete="off" />
+        </div>
+
+        <div id="aspect-notes-list" class="aspect-list"></div>
+      </section>
     </main>
 
     <!-- COMPOSER FLOTANTE ESTILO GOOGLE GEMINI -->
@@ -460,6 +482,7 @@
         <div class="drawer-section">
           <div class="drawer-section-title">Ajustes</div>
           <button id="theme-toggle-btn" class="drawer-nav-item" type="button">🌙 Cambiar a tema oscuro</button>
+          <button id="drawer-aspecto-btn" class="drawer-nav-item" type="button">🎨 Aspecto</button>
           <button id="push-btn" class="drawer-nav-item" type="button">🔔 Notificaciones Push</button>
           <button id="diag-btn" class="drawer-nav-item" type="button">⚙️ Estado y Diagnóstico</button>
           <button id="logout-btn" class="drawer-nav-item is-danger" type="button">↪ Cerrar sesión</button>

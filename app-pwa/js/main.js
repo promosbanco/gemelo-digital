@@ -17,6 +17,7 @@ import {
 import { initRunning, loadRunning } from "./running.js";
 import { initDeals, loadPrices, openPriceWatchModal } from "./deals.js";
 import { initCrypto, loadCryptoX } from "./crypto.js";
+import { initAspecto, loadAspectNotes, openAspectNoteModal } from "./aspecto.js";
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -65,7 +66,8 @@ async function refreshAllData() {
     loadAgendaAndNotes(),
     loadHabitsAndMemory(),
     loadPrices(),
-    loadCryptoX()
+    loadCryptoX(),
+    loadAspectNotes()
   ]);
   saveOfflineCache();
 }
@@ -80,6 +82,7 @@ state.hooks.onTabActivated = (tabName) => {
   if (tabName === "agenda") syncGoogleCalendarAuto({ silent: true });
   else if (tabName === "prices") loadPrices();
   else if (tabName === "crypto") loadCryptoX();
+  else if (tabName === "aspecto") loadAspectNotes();
 };
 
 state.hooks.onTopbarAction = (tabName) => {
@@ -93,6 +96,8 @@ state.hooks.onTopbarAction = (tabName) => {
   } else if (tabName === "crypto") {
     document.querySelector('#crypto-subtab-switch [data-cryptosub="profiles"]')?.click();
     document.getElementById("crypto-handle-input")?.focus();
+  } else if (tabName === "aspecto") {
+    openAspectNoteModal(null);
   }
 };
 
@@ -135,8 +140,9 @@ initAgenda();
 initRunning();
 initDeals();
 initCrypto();
+initAspecto();
 
-const VALID_TABS = new Set(["voice", "agenda", "running", "prices", "crypto"]);
+const VALID_TABS = new Set(["voice", "agenda", "running", "prices", "crypto", "aspecto"]);
 const urlParams = new URLSearchParams(window.location.search);
 const requestedTab = urlParams.get("tab");
 if (requestedTab && VALID_TABS.has(requestedTab)) {
