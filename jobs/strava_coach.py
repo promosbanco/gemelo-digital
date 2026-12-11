@@ -12,7 +12,6 @@ from jobs.db import (
     MIGUEL_RUNNING_PROFILE,
     call_gemini_json,
     get_env_optional,
-    get_env_required,
     get_supabase,
     http_request_with_retry,
 )
@@ -54,10 +53,52 @@ COACH_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
-def refresh_strava_access_token(client: httpx.Client) -> str:
-    client_id = get_env_required("STRAVA_CLIENT_ID")
-    client_secret = get_env_required("STRAVA_CLIENT_SECRET")
-    refresh_token = get_env_required("STRAVA_REFRESH_TOKEN")
+def _clean_env(key: str) -> str:
+    val = get_env_optional(key) or ""
+    return "" if not val or val.startswith("tu_") else val
+
+
+def load_strava_config(supabase: Any) -> dict[str, Any]:
+    cfg: dict[str, Any] = {}
+    cid = _clean_env("STRAVA_CLIENT_ID")
+    csec = _clean_env("STRAVA_CLIENT_SECRET")
+    rtok = _clean_env("STRAVA_REFRESH_TOKEN")
+    if cid:
+        cfg["client_id"] = cid
+    if csec:
+        cfg["client_secret"] = csec
+    if rtok:
+        cfg["refresh_token"] = rtok
+
+    try:
+        res = supabase.table("app_integrations").select("config").eq("provider", "strava").limit(1).execute()
+        rows = res.data or []
+        if rows and isinstance(rows[0].get("config"), dict):
+            for k, v in rows[0]["config"].items():
+                if isinstance(v, str):
+                    if v.strip() and not v.strip().startswith("tu_"):
+                        cfg[k] = v.strip()
+                elif v is not None:
+                    cfg[k] = v
+    except Exception as exc:
+        logger.debug("No se pudo leer app_integrations(strava): %s", exc)
+    return cfg
+
+
+def save_strava_config(supabase: Any, cfg: dict[str, Any]) -> None:
+    try:
+        supabase.table("app_integrations").upsert(
+            {"provider": "strava", "config": cfg},
+            on_conflict="provider",
+        ).execute()
+    except Exception as exc:
+        logger.debug("No se pudo persistir app_integrations(strava): %s", exc)
+
+
+def refresh_strava_access_token(client: httpx.Client, supabase: Any, cfg: dict[str, Any]) -> str:
+    client_id = str(cfg.get("client_id") or "")
+    client_secret = str(cfg.get("client_secret") or "")
+    refresh_token = str(cfg.get("refresh_token") or "")
 
     resp = http_request_with_retry(
         client,
@@ -76,10 +117,34 @@ def refresh_strava_access_token(client: httpx.Client) -> str:
     access_token = payload.get("access_token")
     if not access_token:
         raise RuntimeError("Strava no devolvió access_token al renovar el OAuth2.")
+
+    updated_cfg = dict(cfg)
+    if payload.get("refresh_token"):
+        updated_cfg["refresh_token"] = str(payload["refresh_token"])
+    updated_cfg["last_sync_at"] = datetime.now(timezone.utc).isoformat()
+    if not updated_cfg.get("athlete_name") or updated_cfg.get("summit") is None:
+        try:
+            ath_resp = http_request_with_retry(
+                client,
+                "GET",
+                "https://www.strava.com/api/v3/athlete",
+                headers={"Authorization": f"Bearer {access_token}"},
+                retries=1,
+            )
+            if ath_resp.status_code == 200:
+                ath = ath_resp.json()
+                updated_cfg["athlete_id"] = ath.get("id") or updated_cfg.get("athlete_id")
+                full_name = " ".join(x for x in [ath.get("firstname"), ath.get("lastname")] if x).strip()
+                if full_name:
+                    updated_cfg["athlete_name"] = full_name
+                updated_cfg["summit"] = bool(ath.get("summit"))
+        except Exception:
+            pass
+    save_strava_config(supabase, updated_cfg)
     return str(access_token)
 
 
-def fetch_recent_strava_runs(client: httpx.Client, access_token: str, days: int = 30) -> list[dict[str, Any]]:
+def fetch_recent_strava_runs(client: httpx.Client, access_token: str, days: int = 60) -> list[dict[str, Any]]:
     after_epoch = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
     resp = http_request_with_retry(
         client,
@@ -163,14 +228,62 @@ def downsample_streams(raw_streams: dict[str, Any], target_points: int = 100) ->
     }
 
 
+def format_strava_zones_payload(raw_zones: Any, detail: dict[str, Any]) -> dict[str, Any] | None:
+    zones_list = raw_zones if isinstance(raw_zones, list) else []
+
+    def _map_buckets(z_type: str) -> list[dict[str, Any]]:
+        z_obj = next((z for z in zones_list if isinstance(z, dict) and z.get("type") == z_type), None)
+        if not z_obj:
+            return []
+        buckets = z_obj.get("distribution_buckets") or []
+        return [
+            {
+                "zone": idx + 1,
+                "min": b.get("min"),
+                "max": b.get("max"),
+                "time_sec": round(float(b.get("time") or 0)),
+            }
+            for idx, b in enumerate(buckets)
+            if isinstance(b, dict)
+        ]
+
+    hr_buckets = _map_buckets("heartrate")
+    pace_buckets = _map_buckets("pace")
+    raw_efforts = detail.get("best_efforts") or []
+    best_efforts = [
+        {
+            "name": str(e.get("name")),
+            "distance_m": float(e.get("distance") or 0),
+            "time_sec": round(float(e.get("moving_time") or e.get("elapsed_time") or 0)),
+            "pr_rank": e.get("pr_rank"),
+        }
+        for e in raw_efforts[:8]
+        if isinstance(e, dict) and e.get("name") and (e.get("moving_time") or e.get("elapsed_time"))
+    ]
+    gear = detail.get("gear") if isinstance(detail.get("gear"), dict) else None
+    gear_name = str(gear["name"]) if gear and gear.get("name") else None
+
+    out: dict[str, Any] = {}
+    if hr_buckets:
+        out["heartrate"] = hr_buckets
+    if pace_buckets:
+        out["pace"] = pace_buckets
+    if best_efforts:
+        out["best_efforts"] = best_efforts
+    if gear_name:
+        out["gear_name"] = gear_name
+    return out or None
+
+
 def fetch_strava_activity_detail_and_streams(
     client: httpx.Client,
     access_token: str,
     strava_id: int,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     headers = {"Authorization": f"Bearer {access_token}"}
     detail: dict[str, Any] | None = None
     streams: dict[str, Any] | None = None
+    zones_raw: Any = None
     try:
         det_resp = http_request_with_retry(
             client,
@@ -201,7 +314,21 @@ def fetch_strava_activity_detail_and_streams(
     except Exception as exc:
         logger.debug("Streams Strava %s no disponibles: %s", strava_id, exc)
 
-    return detail, streams
+    try:
+        zn_resp = http_request_with_retry(
+            client,
+            "GET",
+            f"https://www.strava.com/api/v3/activities/{strava_id}/zones",
+            headers=headers,
+            retries=1,
+        )
+        if zn_resp.status_code == 200:
+            zones_raw = zn_resp.json()
+    except Exception as exc:
+        logger.debug("Zonas Strava %s no disponibles: %s", strava_id, exc)
+
+    hr_zones_json = format_strava_zones_payload(zones_raw, detail or {})
+    return detail, streams, hr_zones_json
 
 
 def sync_new_runs(
@@ -210,9 +337,9 @@ def sync_new_runs(
     strava_runs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     supabase = get_supabase()
-    existing_res = supabase.table("running_activities").select("strava_id, streams_json").execute()
+    existing_res = supabase.table("running_activities").select("strava_id, streams_json, hr_zones_json").execute()
     existing_map = {
-        int(row["strava_id"]): bool(row.get("streams_json"))
+        int(row["strava_id"]): bool(row.get("streams_json")) and bool(row.get("hr_zones_json"))
         for row in (existing_res.data or [])
         if row.get("strava_id") is not None
     }
@@ -222,11 +349,11 @@ def sync_new_runs(
     for act in strava_runs:
         strava_id = int(act["id"])
         already_exists = strava_id in existing_map
-        has_streams = existing_map.get(strava_id, False)
-        if already_exists and (has_streams or enriched_existing >= 5):
+        is_rich = existing_map.get(strava_id, False)
+        if already_exists and (is_rich or enriched_existing >= 8):
             continue
 
-        detail, streams_json = fetch_strava_activity_detail_and_streams(client, access_token, strava_id)
+        detail, streams_json, hr_zones_json = fetch_strava_activity_detail_and_streams(client, access_token, strava_id)
         src = detail or act
 
         distance_km = round(float(src.get("distance") or 0.0) / 1000.0, 3)
@@ -247,6 +374,9 @@ def sync_new_runs(
                     / max(0.1, float(sp.get("distance") or 0) / 1000.0),
                     1,
                 ),
+                "gap_pace_sec_km": round(1000.0 / float(sp["average_grade_adjusted_speed"]), 1)
+                if float(sp.get("average_grade_adjusted_speed") or 0) > 0.8
+                else None,
                 "avg_hr": round(sp["average_heartrate"]) if sp.get("average_heartrate") else None,
                 "elev_diff": round(float(sp["elevation_difference"]), 1)
                 if sp.get("elevation_difference") is not None
@@ -277,6 +407,7 @@ def sync_new_runs(
             "calories": round(src["calories"]) if src.get("calories") else None,
             "suffer_score": round(src["suffer_score"]) if src.get("suffer_score") is not None else None,
             "splits_json": splits_json,
+            "hr_zones_json": hr_zones_json,
             "streams_json": streams_json,
             "device_name": src.get("device_name"),
         }
@@ -413,13 +544,21 @@ def ask_gemini_to_adapt_plan(
 
 def run_strava_coach(force_adapt: bool = False) -> int:
     supabase = get_supabase()
+    strava_cfg = load_strava_config(supabase)
 
     with httpx.Client(timeout=httpx.Timeout(25.0, connect=10.0)) as client:
-        access_token = refresh_strava_access_token(client)
-        strava_runs = fetch_recent_strava_runs(client, access_token, days=30)
-        logger.info("Carreras obtenidas de Strava (últimos 30d): %d", len(strava_runs))
+        new_runs: list[dict[str, Any]] = []
+        if strava_cfg.get("client_id") and strava_cfg.get("client_secret") and strava_cfg.get("refresh_token"):
+            access_token = refresh_strava_access_token(client, supabase, strava_cfg)
+            strava_runs = fetch_recent_strava_runs(client, access_token, days=60)
+            logger.info("Carreras obtenidas de Strava (últimos 60d): %d", len(strava_runs))
+            new_runs = sync_new_runs(client, access_token, strava_runs)
+        else:
+            logger.warning(
+                "Credenciales Strava aún no vinculadas (ni en Secrets ni en app_integrations). "
+                "Conecta Strava desde la PWA -> Running -> Conectar Strava."
+            )
 
-        new_runs = sync_new_runs(client, access_token, strava_runs)
         intervals_count = sync_intervals_optional(client)
         logger.info("Nuevas carreras guardadas en Supabase: %d (Intervals.icu: %d)", len(new_runs), intervals_count)
 
@@ -430,7 +569,7 @@ def run_strava_coach(force_adapt: bool = False) -> int:
         four_weeks_ago = (datetime.now(timezone.utc) - timedelta(days=28)).isoformat()
         recent_res = (
             supabase.table("running_activities")
-            .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, elev_high, calories, splits_json, rpe_notes")
+            .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, elev_high, calories, suffer_score, splits_json, hr_zones_json, rpe_notes")
             .gte("activity_date", four_weeks_ago)
             .order("activity_date", desc=True)
             .execute()

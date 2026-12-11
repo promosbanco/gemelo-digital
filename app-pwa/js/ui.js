@@ -360,7 +360,7 @@ export async function openDiagnosticsModal() {
       ${row("Edge Functions Supabase", st.ok, st.ok ? `Versión activa: ${st.version}` : st.version)}
       ${row("Migración SQL v4", st.has_v4_tables, st.has_v4_tables ? "Conversaciones, Running completo y Crypto X listos" : "Ejecuta supabase/migration_v4.sql en SQL Editor")}
       ${row("Google Calendar & Gmail", st.google_cal_v2, st.gmail_v3 ? "Sync bidireccional + Gmail v3" : "Configurar Apps Script")}
-      ${row("Strava API (Running completo)", st.has_strava_config, st.has_strava_config ? "Potencia, cadencia, FC y streams activos" : "Faltan credenciales Strava en Supabase")}
+      ${row("Strava Pro API", st.has_strava_config, st.has_strava_config ? `${st.strava_summit ? "Strava Pro activo" : "Conectado"} · potencia, cadencia, zonas y streams` : "Falta vincular cuenta en Running → Conectar Strava")}
       ${row("Intervals.icu API", st.has_intervals_config, st.has_intervals_config ? "Sincronización avanzada activa" : "Añade INTERVALS_API_KEY si quieres métricas extra", true)}
       ${row("Apify Token (X / Twitter)", st.has_apify_config, st.has_apify_config ? "Lectura garantizada de perfiles X" : "Usando fallback X Syndication + RSS", true)}
       ${row("Notificaciones Push", pushActive, pushActive ? "Suscripción activa en este dispositivo" : "Actívalas en el menú lateral")}

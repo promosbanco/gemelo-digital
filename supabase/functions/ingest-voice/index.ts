@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v6.3";
+const EDGE_VERSION = "v6.4";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -39,7 +39,7 @@ function selectGeminiAutoModels(
   const isComplex =
     Boolean(opts.hasAudio || opts.hasImage) ||
     txt.length > 140 ||
-    /\b(plan|estrategia|analiza|compara|briefing|chollos?|entrenamiento|san silvestre|resumen|resume|explica|por qu[eé])\b/.test(txt);
+    /\b(plan|estrategia|analiza|compara|briefing|chollos?|entrenamiento|san silvestre|tirada|resumen|resume|explica|por qu[eé]|agenda|agend|cita|citas|calendario|evento|reuni[oó]n|quedar|quedada|recorda|recu[eé]rdame|av[ií]same|mueve|mover|cambia|cambiar|posp[oó]n|cancela|borra|elimina|apunta|apuntar|a[nñ]ade|program|ma[nñ]ana|pasado|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|semana|\d{1,2}:\d{2}|a\s+las?\s+\d)\b/i.test(txt);
 
   return isComplex
     ? { models: GEMINI_SMART_MODELS, route: "auto-smart" }
@@ -114,11 +114,14 @@ interface IngestAction {
     | "delete_memory"
     | "shopping_item"
     | "complete_habit"
-    | "create_habit";
+    | "create_habit"
+    | "update_training_plan";
   event_id?: string;
   note_id?: string;
   memory_id?: string;
   habit_id?: string;
+  plan_id?: string;
+  status?: string;
   title?: string;
   date_local?: string;
   time_local?: string;
@@ -344,10 +347,10 @@ function formatNowInTimezone(timezone: string): {
   };
 }
 
-function buildNext10DaysReference(timezone: string): string[] {
+function buildNext14DaysReference(timezone: string): string[] {
   const { todayDate } = formatNowInTimezone(timezone);
   const out: string[] = [];
-  for (let i = 0; i <= 10; i += 1) {
+  for (let i = 0; i <= 14; i += 1) {
     const ymd = addDaysYmd(todayDate, i);
     const noonIso = localDateTimeToUtcIso(ymd, "12:00", timezone) || `${ymd}T12:00:00Z`;
     const wd = new Intl.DateTimeFormat("es-ES", { timeZone: timezone, weekday: "long" }).format(new Date(noonIso));
@@ -360,7 +363,7 @@ function buildNext10DaysReference(timezone: string): string[] {
 function extractSpanishTimeFallback(
   rawText: string,
   timezone: string,
-): { dateYmd: string | null; timeHm: string | null } {
+): { dateYmd: string | null; timeHm: string | null; timeIsExplicit: boolean } {
   const wordNums: Record<string, string> = {
     una: "1",
     un: "1",
@@ -395,57 +398,93 @@ function extractSpanishTimeFallback(
     .replace(/[\u0300-\u036f]/g, "");
 
   lower = lower.replace(
-    /\b(a\s+las?|sobre\s+las?|las?)\s+(una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|diecinueve|veinte|veintiuna|veintiuno|veintidos|veintitres)\b/g,
+    /\b(a\s+las?|sobre\s+las?|las?|en)\s+(una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|diecinueve|veinte|veintiuna|veintiuno|veintidos|veintitres)\b/g,
     (_m, prefix: string, w: string) => `${prefix} ${wordNums[w] || w}`,
   );
 
   let timeHm: string | null = null;
+  let timeIsExplicit = false;
+  let dateYmd: string | null = null;
 
-  const explicitColon = /\b(?:a\s+las?\s+|las?\s+|sobre\s+las?\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:h|hs|horas)?(?:\s+(?:de\s+la\s+|del\s+)(manana|tarde|noche|madrugada|mediodia))?/i.exec(lower);
-  const spokenMatch = /\b(?:a\s+las?\s+|sobre\s+las?\s+|a\s+la\s+)(\d{1,2})(?:\s+(y\s+media|y\s+cuarto|menos\s+cuarto))?(?:\s*(?:h|hs|horas|en\s+punto))?(?:\s+(?:de\s+la\s+|del\s+)(manana|tarde|noche|madrugada|mediodia))?\b/i.exec(lower);
+  // Offset relativo: "en 30 minutos", "dentro de 2 horas", "en media hora", "en 3 días"
+  const relMediaHora = /\b(?:en|dentro\s+de)\s+media\s+hora\b/.exec(lower);
+  const relMinHour = /\b(?:en|dentro\s+de)\s+(\d+)\s*(minutos?|mins?|m|horas?|hrs?|h)\b/.exec(lower);
+  const relDays = /\b(?:en|dentro\s+de)\s+(\d+)\s*dias?\b/.exec(lower);
+  if (relMediaHora) {
+    const dt = new Date(Date.now() + 30 * 60 * 1000);
+    const lp = getLocalPartsInTimezone(dt, timezone);
+    dateYmd = lp.ymd;
+    timeHm = lp.hm;
+    timeIsExplicit = true;
+  } else if (relMinHour) {
+    const qty = Number(relMinHour[1]);
+    const unit = relMinHour[2];
+    const deltaMs = unit.startsWith("h") ? qty * 3600 * 1000 : qty * 60 * 1000;
+    const dt = new Date(Date.now() + deltaMs);
+    const lp = getLocalPartsInTimezone(dt, timezone);
+    dateYmd = lp.ymd;
+    timeHm = lp.hm;
+    timeIsExplicit = true;
+  }
+
+  const explicitColon = /\b(?:a\s+las?\s+|las?\s+|sobre\s+las?\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:h|hs|horas)?(?:\s+(?:de\s+la\s+|del\s+|por\s+la\s+)(manana|tarde|noche|madrugada|mediodia))?/i.exec(lower);
+  const spokenMatch = /\b(?:a\s+las?\s+|sobre\s+las?\s+|a\s+la\s+)(\d{1,2})(?:\s+(y\s+media|y\s+cuarto|menos\s+cuarto))?(?:\s*(?:h|hs|horas|en\s+punto))?(?:\s+(?:de\s+la\s+|del\s+|por\s+la\s+)(manana|tarde|noche|madrugada|mediodia))?\b/i.exec(lower);
 
   let hour: number | null = null;
   let minute = 0;
   let period: string | undefined;
 
-  if (explicitColon) {
-    hour = Number(explicitColon[1]);
-    minute = Number(explicitColon[2]);
-    period = explicitColon[3];
-  } else if (spokenMatch) {
-    hour = Number(spokenMatch[1]);
-    const frac = (spokenMatch[2] || "").replace(/\s+/g, " ");
-    period = spokenMatch[3];
-    if (frac === "y media") minute = 30;
-    else if (frac === "y cuarto") minute = 15;
-    else if (frac === "menos cuarto") {
-      hour = hour === 0 ? 23 : hour - 1;
-      minute = 45;
-    }
-  } else if (/\bmediodia\b/.test(lower)) {
-    hour = 12;
-    minute = 0;
-  } else if (/\bmedianoche\b/.test(lower)) {
-    hour = 0;
-    minute = 0;
-  }
-
-  if (hour !== null && hour >= 0 && hour <= 23) {
-    if (period === "tarde" || period === "noche") {
-      if (hour >= 1 && hour <= 11) hour += 12;
-      else if (period === "noche" && hour === 12) hour = 0;
-    } else if (period === "mediodia") {
-      if (hour >= 1 && hour <= 3) hour += 12;
-    } else if (period === "madrugada" && hour === 12) {
+  if (!timeHm) {
+    if (explicitColon) {
+      hour = Number(explicitColon[1]);
+      minute = Number(explicitColon[2]);
+      period = explicitColon[3];
+      if (hour >= 13 || hour === 0 || explicitColon[1].startsWith("0") || Boolean(period)) {
+        timeIsExplicit = true;
+      }
+    } else if (spokenMatch) {
+      hour = Number(spokenMatch[1]);
+      const frac = (spokenMatch[2] || "").replace(/\s+/g, " ");
+      period = spokenMatch[3];
+      if (frac === "y media") minute = 30;
+      else if (frac === "y cuarto") minute = 15;
+      else if (frac === "menos cuarto") {
+        hour = hour === 0 ? 23 : hour - 1;
+        minute = 45;
+      }
+      if (hour >= 13 || hour === 0 || Boolean(period)) {
+        timeIsExplicit = true;
+      }
+    } else if (/\bmediodia\b/.test(lower)) {
+      hour = 12;
+      minute = 0;
+      timeIsExplicit = true;
+    } else if (/\bmedianoche\b/.test(lower)) {
       hour = 0;
+      minute = 0;
+      timeIsExplicit = true;
     }
-    timeHm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+
+    if (hour !== null && hour >= 0 && hour <= 23) {
+      if (period === "tarde" || period === "noche") {
+        if (hour >= 1 && hour <= 11) hour += 12;
+        else if (period === "noche" && hour === 12) hour = 0;
+      } else if (period === "mediodia") {
+        if (hour >= 1 && hour <= 3) hour += 12;
+      } else if (period === "madrugada" && hour === 12) {
+        hour = 0;
+      }
+      timeHm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    }
   }
 
-  let dateYmd: string | null = null;
   const { todayDate } = formatNowInTimezone(timezone);
   const [curYear, curMonth, curDay] = todayDate.split("-").map(Number);
   const pad2 = (n: number) => String(n).padStart(2, "0");
+
+  if (!dateYmd && relDays) {
+    dateYmd = addDaysYmd(todayDate, Number(relDays[1]));
+  }
 
   const monthNames: Record<string, number> = {
     enero: 1, ene: 1,
@@ -462,74 +501,97 @@ function extractSpanishTimeFallback(
     diciembre: 12, dic: 12,
   };
 
-  const explicitMonthMatch = /\b(?:el\s+)?(\d{1,2})\s+de\s+(enero|ene|febrero|feb|marzo|mar|abril|abr|mayo|may|junio|jun|julio|jul|agosto|ago|septiembre|setiembre|sep|sept|octubre|oct|noviembre|nov|diciembre|dic)(?:\s+de\s+(\d{4}))?\b/.exec(lower);
-  const slashDateMatch = /\b(?:el\s+)?(\d{1,2})[\/-](\d{1,2})(?:[\/-](\d{2,4}))?\b/.exec(lower);
-  const dayOfMonthMatch = /\bel\s+dia\s+(\d{1,2})\b/.exec(lower);
+  // Limpiar "de/por la manana" en copia para que "manana a las 9 de la manana" detecte el primer "manana"
+  const lowerForDate = lower.replace(/\b(?:de|por)\s+la\s+manana\b/g, " ");
 
-  if (/\bpasado\s+manana\b/.test(lower)) {
-    dateYmd = addDaysYmd(todayDate, 2);
-  } else if (/\bmanana\b/.test(lower) && !/\bde\s+la\s+manana\b/.test(lower)) {
-    dateYmd = addDaysYmd(todayDate, 1);
-  } else if (/\bhoy\b/.test(lower)) {
-    dateYmd = todayDate;
-  } else if (explicitMonthMatch) {
-    const dNum = Number(explicitMonthMatch[1]);
-    const mNum = monthNames[explicitMonthMatch[2]];
-    let yNum = explicitMonthMatch[3] ? Number(explicitMonthMatch[3]) : curYear;
-    if (!explicitMonthMatch[3] && mNum < curMonth && curMonth - mNum > 2) yNum += 1;
-    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
-      dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
-    }
-  } else if (slashDateMatch) {
-    const dNum = Number(slashDateMatch[1]);
-    const mNum = Number(slashDateMatch[2]);
-    let yNum = slashDateMatch[3] ? Number(slashDateMatch[3]) : curYear;
-    if (yNum < 100) yNum += 2000;
-    if (!slashDateMatch[3] && mNum < curMonth && curMonth - mNum > 2) yNum += 1;
-    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
-      dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
-    }
-  } else if (dayOfMonthMatch) {
-    const dNum = Number(dayOfMonthMatch[1]);
-    if (dNum >= 1 && dNum <= 31) {
-      let yNum = curYear;
-      let mNum = curMonth;
-      if (dNum < curDay) {
-        mNum += 1;
-        if (mNum > 12) {
-          mNum = 1;
-          yNum += 1;
-        }
+  const explicitMonthMatch = /\b(?:el\s+(?:dia\s+)?)?(\d{1,2})\s+(?:(?:de|del|se|d)\s+)?(enero|ene|febrero|feb|marzo|mar|abril|abr|mayo|may|junio|jun|julio|jul|agosto|ago|septiembre|setiembre|sep|sept|octubre|oct|noviembre|nov|diciembre|dic)(?:\s+(?:de|del)\s+(\d{4}))?\b/.exec(lowerForDate);
+  const slashDateMatch = /\b(?:el\s+)?(\d{1,2})[\/-](\d{1,2})(?:[\/-](\d{2,4}))?\b/.exec(lowerForDate);
+  const dayOfMonthMatch = /\b(?:el\s+dia|dia|para\s+el|el)\s+(\d{1,2})\b(?!\s*(?:h|hs|horas|min|mins|minutos|km|euros?|€|:|\s*(?:de|por)\s+la\b))/.exec(lowerForDate);
+
+  if (!dateYmd) {
+    if (explicitMonthMatch) {
+      const dNum = Number(explicitMonthMatch[1]);
+      const mNum = monthNames[explicitMonthMatch[2]];
+      let yNum = explicitMonthMatch[3] ? Number(explicitMonthMatch[3]) : curYear;
+      if (!explicitMonthMatch[3]) {
+        const cand = `${curYear}-${pad2(mNum)}-${pad2(dNum)}`;
+        if (cand < addDaysYmd(todayDate, -2)) yNum += 1;
       }
-      dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
-    }
-  } else {
-    const weekdayMap: Record<string, number> = {
-      domingo: 0,
-      lunes: 1,
-      martes: 2,
-      miercoles: 3,
-      jueves: 4,
-      viernes: 5,
-      sabado: 6,
-    };
-    const wdMatch = /\b(?:(el|este|proximo)\s+)?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.exec(lower);
-    if (wdMatch) {
-      const qualifier = wdMatch[1] || "";
-      const targetDow = weekdayMap[wdMatch[2]];
-      const startOffset = qualifier === "este" ? 0 : 1;
-      for (let i = startOffset; i <= 7; i += 1) {
-        const candYmd = addDaysYmd(todayDate, i);
-        const noonIso = localDateTimeToUtcIso(candYmd, "12:00", timezone);
-        if (noonIso && new Date(noonIso).getUTCDay() === targetDow) {
-          dateYmd = candYmd;
-          break;
+      if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+        dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
+      }
+    } else if (slashDateMatch) {
+      const dNum = Number(slashDateMatch[1]);
+      const mNum = Number(slashDateMatch[2]);
+      let yNum = slashDateMatch[3] ? Number(slashDateMatch[3]) : curYear;
+      if (yNum < 100) yNum += 2000;
+      if (!slashDateMatch[3]) {
+        const cand = `${curYear}-${pad2(mNum)}-${pad2(dNum)}`;
+        if (cand < addDaysYmd(todayDate, -2)) yNum += 1;
+      }
+      if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+        dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
+      }
+    } else if (/\bpasado\s+manana\b/.test(lowerForDate)) {
+      dateYmd = addDaysYmd(todayDate, 2);
+    } else if (/\bmanana\b/.test(lowerForDate)) {
+      dateYmd = addDaysYmd(todayDate, 1);
+    } else if (/\bhoy\b/.test(lowerForDate)) {
+      dateYmd = todayDate;
+    } else if (dayOfMonthMatch) {
+      const dNum = Number(dayOfMonthMatch[1]);
+      if (dNum >= 1 && dNum <= 31) {
+        let yNum = curYear;
+        let mNum = curMonth;
+        if (dNum < curDay) {
+          mNum += 1;
+          if (mNum > 12) {
+            mNum = 1;
+            yNum += 1;
+          }
         }
+        dateYmd = `${yNum}-${pad2(mNum)}-${pad2(dNum)}`;
+      }
+    } else {
+      const weekdayMap: Record<string, number> = {
+        domingo: 0,
+        lunes: 1,
+        martes: 2,
+        miercoles: 3,
+        jueves: 4,
+        viernes: 5,
+        sabado: 6,
+      };
+      const wdMatch = /\b(?:(el|este|proximo|siguiente)\s+)?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)(\s+(?:que\s+viene|proximo|de\s+la\s+semana\s+que\s+viene))?\b/.exec(lowerForDate);
+      if (wdMatch) {
+        const qualifier = wdMatch[1] || "";
+        const targetDow = weekdayMap[wdMatch[2]];
+        const hasNextWeekSuffix = Boolean(wdMatch[3]) || /\bsemana\s+que\s+viene\b/.test(lowerForDate);
+        const startOffset = qualifier === "este" ? 0 : 1;
+        let foundYmd: string | null = null;
+        for (let i = startOffset; i <= 7; i += 1) {
+          const candYmd = addDaysYmd(todayDate, i);
+          const noonIso = localDateTimeToUtcIso(candYmd, "12:00", timezone);
+          if (noonIso && new Date(noonIso).getUTCDay() === targetDow) {
+            foundYmd = candYmd;
+            break;
+          }
+        }
+        if (foundYmd && hasNextWeekSuffix) {
+          const todayNoon = localDateTimeToUtcIso(todayDate, "12:00", timezone);
+          const todayDow = todayNoon ? new Date(todayNoon).getUTCDay() : 0;
+          const todayMonIdx = (todayDow + 6) % 7;
+          const targetMonIdx = (targetDow + 6) % 7;
+          if (targetMonIdx >= todayMonIdx) {
+            foundYmd = addDaysYmd(foundYmd, 7);
+          }
+        }
+        dateYmd = foundYmd;
       }
     }
   }
 
-  return { dateYmd, timeHm };
+  return { dateYmd, timeHm, timeIsExplicit };
 }
 
 function resolveEventDateTime(params: {
@@ -539,6 +601,9 @@ function resolveEventDateTime(params: {
   rawText: string;
   timezone: string;
   defaultHoursAhead?: number;
+  defaultDateYmd?: string;
+  defaultTimeHm?: string;
+  fallbackReplyText?: string;
 }): string {
   const { timezone, rawText } = params;
   const nowParts = getLocalPartsInTimezone(new Date(), timezone);
@@ -569,16 +634,29 @@ function resolveEventDateTime(params: {
     }
   }
 
-  // Si el texto del usuario especifica explícitamente fecha o hora en español, manda siempre sobre posibles derivas del modelo.
   if (spanish.dateYmd) {
     dateYmd = spanish.dateYmd;
+  } else if (!dateYmd && params.fallbackReplyText) {
+    const replyFallback = extractSpanishTimeFallback(params.fallbackReplyText, timezone);
+    if (replyFallback.dateYmd) dateYmd = replyFallback.dateYmd;
   }
+
   if (spanish.timeHm) {
-    timeHm = spanish.timeHm;
+    if (!timeHm || spanish.timeIsExplicit) {
+      timeHm = spanish.timeHm;
+    } else {
+      const [gH, gM] = timeHm.split(":").map(Number);
+      const [sH, sM] = spanish.timeHm.split(":").map(Number);
+      if ((gH % 12) !== (sH % 12) || gM !== sM) {
+        timeHm = spanish.timeHm;
+      }
+    }
   }
 
   if (!dateYmd) {
-    if (timeHm) {
+    if (params.defaultDateYmd) {
+      dateYmd = params.defaultDateYmd;
+    } else if (timeHm) {
       dateYmd = timeHm > nowParts.hm ? nowParts.ymd : addDaysYmd(nowParts.ymd, 1);
     } else {
       const future = new Date(Date.now() + (params.defaultHoursAhead ?? 24) * 3600 * 1000);
@@ -589,7 +667,7 @@ function resolveEventDateTime(params: {
   }
 
   if (!timeHm) {
-    timeHm = "10:00";
+    timeHm = params.defaultTimeHm || "10:00";
   }
 
   return localDateTimeToUtcIso(dateYmd, timeHm, timezone) || new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -877,7 +955,12 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
   needs_apps_script_update: boolean;
   pull_error?: string;
 }> {
-  const yesterdayIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const daysBack = 2;
+  const daysAhead = 90;
+  const yesterdayIso = new Date(Date.now() - daysBack * 24 * 3600 * 1000).toISOString();
+  const maxWindowMs = Date.now() + (daysAhead - 1) * 24 * 3600 * 1000;
+  const maxWindowIso = new Date(maxWindowMs).toISOString();
+
   const { data: unsyncedRows, error: unsyncErr } = await supabase
     .from("agenda_events")
     .select("id, title, event_date, notes")
@@ -907,7 +990,7 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
     }
   }
 
-  const pulled = await pullGoogleCalendarEvents(1, 30);
+  const pulled = await pullGoogleCalendarEvents(daysBack, daysAhead);
   if (!pulled.ok) {
     return {
       pushed_count: pushedCount,
@@ -923,7 +1006,8 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
     .from("agenda_events")
     .select("id, title, event_date, notes, google_event_id")
     .not("google_event_id", "is", null)
-    .gte("event_date", yesterdayIso);
+    .gte("event_date", yesterdayIso)
+    .lte("event_date", maxWindowIso);
   if (localErr) throw localErr;
 
   const localByGoogleId = new Map<string, {
@@ -938,17 +1022,27 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
     }
   }
 
+  // Contar ocurrencias de cada eventId para desambiguar eventos recurrentes de Google Calendar
+  const idOccurrences = new Map<string, number>();
+  for (const gEv of pulled.events) {
+    const rawId = String(gEv.eventId || "").trim();
+    if (rawId) idOccurrences.set(rawId, (idOccurrences.get(rawId) || 0) + 1);
+  }
+
   const seenGoogleIds = new Set<string>();
   let pulledCount = 0;
   let updatedCount = 0;
 
   for (const gEv of pulled.events) {
     if (!gEv.eventId || !gEv.startIso) continue;
-    const gId = String(gEv.eventId);
+    const rawGid = String(gEv.eventId).trim();
+    const startIso = new Date(gEv.startIso).toISOString();
+    const gId = (idOccurrences.get(rawGid) || 0) > 1
+      ? `${rawGid}__${startIso.slice(0, 10)}`
+      : rawGid;
     seenGoogleIds.add(gId);
     const cleanTitle = String(gEv.title || "(Sin título)").trim();
     const cleanNotes = String(gEv.description || "").trim() || null;
-    const startIso = new Date(gEv.startIso).toISOString();
 
     const existing = localByGoogleId.get(gId);
     if (existing) {
@@ -961,6 +1055,7 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
             event_date: startIso,
             notes: cleanNotes,
             synced_google_cal: true,
+            ...(sameDate ? {} : { notified_at: null }),
           })
           .eq("id", existing.id);
         updatedCount += 1;
@@ -980,7 +1075,8 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
   let deletedCount = 0;
   const nowMs = Date.now();
   for (const [gId, localRow] of localByGoogleId.entries()) {
-    if (!seenGoogleIds.has(gId) && Date.parse(localRow.event_date) >= nowMs - 3600 * 1000) {
+    const evMs = Date.parse(localRow.event_date);
+    if (!seenGoogleIds.has(gId) && evMs >= nowMs - 3600 * 1000 && evMs <= maxWindowMs) {
       await supabase.from("agenda_events").delete().eq("id", localRow.id);
       deletedCount += 1;
     }
@@ -1001,7 +1097,7 @@ async function syncBidirectionalCalendar(supabase: SupabaseClient): Promise<{
 async function fetchUserContext(supabase: SupabaseClient, timezone: string): Promise<Record<string, unknown>> {
   const { todayDate } = formatNowInTimezone(timezone);
   const startWindowIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
-  const in14DaysIso = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
+  const in60DaysIso = new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString();
 
   const [
     agendaRes,
@@ -1019,9 +1115,9 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .from("agenda_events")
       .select("id, title, event_date, notes")
       .gte("event_date", startWindowIso)
-      .lte("event_date", in14DaysIso)
+      .lte("event_date", in60DaysIso)
       .order("event_date", { ascending: true })
-      .limit(12),
+      .limit(40),
     supabase
       .from("inbox_notes")
       .select("id, content, category, priority, project, due_date, recurrence, remind_at, is_shopping")
@@ -1045,10 +1141,10 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
       .limit(5),
     supabase
       .from("training_plan")
-      .select("planned_date, session_type, description, target_distance_km, target_pace, status")
+      .select("id, planned_date, session_type, description, target_distance_km, target_pace, status")
       .gte("planned_date", todayDate)
       .order("planned_date", { ascending: true })
-      .limit(6),
+      .limit(8),
     supabase
       .from("deal_findings")
       .select("title, price_text, store, temperature")
@@ -1092,12 +1188,16 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   const rawNotes = (notesRes.data ?? []) as Array<Record<string, unknown>>;
   const pendingTasks = rawNotes
     .filter((n) => !n.is_shopping)
-    .map((n) => ({
-      id: n.id,
-      content: String(n.content || "").slice(0, 120),
-      ...(n.due_date ? { due_date: n.due_date } : {}),
-      ...(n.remind_at ? { remind_at: n.remind_at } : {}),
-    }));
+    .map((n) => {
+      const remParts = n.remind_at ? getLocalPartsInTimezone(new Date(String(n.remind_at)), timezone) : null;
+      return {
+        id: n.id,
+        content: String(n.content || "").slice(0, 120),
+        ...(n.due_date ? { due_date: n.due_date } : {}),
+        ...(n.remind_at ? { remind_at: n.remind_at } : {}),
+        ...(remParts ? { remind_local_date: remParts.ymd, remind_local_time: remParts.hm } : {}),
+      };
+    });
 
   const recentRunsFormatted = (runsRes.data ?? []).map((r) => ({
     name: r.name,
@@ -1126,7 +1226,7 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
     running_profile: MIGUEL_RUNNING_PROFILE,
   };
   if (todayEvents.length) out.today_events = todayEvents;
-  if (upcomingEvents.length) out.upcoming_14d_events = upcomingEvents;
+  if (upcomingEvents.length) out.upcoming_60d_events = upcomingEvents;
   if (pendingTasks.length) out.pending_reminders = pendingTasks;
   if (!memoryRes.error && (memoryRes.data ?? []).length) out.twin_memory = memoryRes.data;
   if (compactHealth.length) out.recent_health_metrics = compactHealth;
@@ -1157,6 +1257,7 @@ async function fetchUserContext(supabase: SupabaseClient, timezone: string): Pro
   if (recentRunsFormatted.length) out.recent_runs = recentRunsFormatted;
   if ((planRes.data ?? []).length) {
     out.upcoming_training_plan = (planRes.data ?? []).map((pl) => ({
+      id: pl.id,
       date: pl.planned_date,
       session: pl.session_type,
       km: pl.target_distance_km,
@@ -1199,14 +1300,17 @@ const GEMINI_RESPONSE_SCHEMA = {
               "log_run",
               "save_memory",
               "delete_memory",
+              "update_training_plan",
             ],
           },
           event_id: { type: "STRING", description: "UUID del evento si pide editar o borrar una cita existente." },
           note_id: { type: "STRING", description: "UUID de la nota/tarea/compra si pide marcarla como hecha." },
           memory_id: { type: "STRING", description: "UUID del recuerdo en twin_memory si pide borrarlo." },
           habit_id: { type: "STRING", description: "UUID del hábito si pide registrarlo hoy." },
+          plan_id: { type: "STRING", description: "UUID de la sesión en upcoming_training_plan si pide moverla o cambiar su estado." },
+          status: { type: "STRING", enum: ["planned", "completed", "skipped", "adapted"] },
           title: { type: "STRING" },
-          date_local: { type: "STRING", description: "Fecha local exacta YYYY-MM-DD según la tabla de próximos 10 días." },
+          date_local: { type: "STRING", description: "Fecha local exacta YYYY-MM-DD para CUALQUIER día del año (no solo los próximos 10 días)." },
           time_local: { type: "STRING", description: "Hora local exacta 24h HH:MM (ej. 17:30, 09:00). NUNCA uses la hora actual salvo que diga 'ahora'." },
           event_date: { type: "STRING", description: "ISO-8601 con offset local (ej. 2026-12-05T17:30:00+01:00)." },
           duration_min: { type: "NUMBER" },
@@ -1264,12 +1368,13 @@ async function askGeminiAssistant(params: {
   geminiApiKey: string;
 }): Promise<{ result: GeminiResult; modelUsed: string; autoRoute: GeminiAutoRoute }> {
   const { isoLocal, weekday } = formatNowInTimezone(params.timezone);
-  const calendarRef = buildNext10DaysReference(params.timezone);
+  const calendarRef = buildNext14DaysReference(params.timezone);
+  const currentYear = isoLocal.slice(0, 4);
 
   const systemPrompt = [
     "Eres el Gemelo Digital de Miguel (Gemini). Respondes SIEMPRE en español, directo al dato, con MÁXIMA CONCISIÓN.",
-    `Ahora: ${isoLocal} (${weekday}), ${params.timezone}.`,
-    `Calendario 10d: ${calendarRef.join(" | ")}`,
+    `Ahora: ${isoLocal} (${weekday}), ${params.timezone}. Año actual: ${currentYear}.`,
+    `Referencia 14 días: ${calendarRef.join(" | ")}`,
     `Contexto JSON de Miguel:\n${JSON.stringify(params.contextData)}`,
     "",
     "REGLA DE ORO DE CONCISIÓN:",
@@ -1281,13 +1386,19 @@ async function askGeminiAssistant(params: {
     "- Si pregunta por crypto, X/Twitter, RealAlphaWhale o RoyalKane_X, usa 'latest_crypto_x_digest' del contexto.",
     "- Si envía una IMAGEN: si es captura de Apple Fitness/Strava/Garmin, extrae distancia, duración, fecha y FC y emite 'log_run'; si es un ticket/reserva/cartel, emite 'agenda_event' o 'inbox_note'; si es un producto o precio, propón o crea 'price_radar'.",
     "",
-    "REGLA CRÍTICA DE FECHAS Y HORAS:",
-    "- En 'agenda_event', 'update_agenda_event' o 'inbox_note', RELLENA SIEMPRE `date_local` ('YYYY-MM-DD') y `time_local` ('HH:MM' 24h), además de `event_date` con offset local. NUNCA uses la hora actual salvo que diga 'ahora'.",
+    "REGLA CRÍTICA DE FECHAS, HORAS Y ACCIONES DE AGENDA:",
+    "- Calcula `date_local` ('YYYY-MM-DD') exactamente para CUALQUIER fecha que pida Miguel (esté o no en la referencia de 14 días). Si el mes ya pasó respecto a hoy, usa el año siguiente.",
+    "- En `agenda_event`, `update_agenda_event` o `inbox_note` con aviso, RELLENA SIEMPRE `date_local` ('YYYY-MM-DD') y `time_local` ('HH:MM' 24h), además de `event_date` con offset local. NUNCA uses la hora actual salvo que diga 'ahora'.",
+    "- Si pide quedar, cita, reunión, médico o evento con hora -> usa `agenda_event`. Si pide 'recuérdame / avísame / tengo que hacer' -> usa `inbox_note` rellenando `remind_date_local` y `remind_time_local` (o `due_date`).",
+    "- Para editar o borrar una cita de `today_events` o `upcoming_60d_events`, usa el UUID exacto en `event_id` (y si solo cambia la hora, omite `date_local` o conserva la fecha original; si solo cambia el día, conserva la hora original).",
+    "- Si pide mover de día o marcar como hecho un entreno de `upcoming_training_plan`, emite `update_training_plan` con su `plan_id` exacto.",
+    "- NUNCA digas en `reply` que has agendado, movido, editado o borrado algo si no emites la acción real en `actions`.",
     "",
     "Acciones disponibles:",
-    "- 'agenda_event' / 'update_agenda_event' / 'delete_agenda_event' (usa 'id' exacto).",
-    "- 'inbox_note' (para recordatorios con remind_date_local, remind_time_local, due_date YYYY-MM-DD).",
+    "- 'agenda_event' / 'update_agenda_event' / 'delete_agenda_event' (`event_id`).",
+    "- 'inbox_note' (`content`, `remind_date_local`, `remind_time_local`, `due_date`).",
     "- 'complete_note' (`note_id`).",
+    "- 'update_training_plan' (`plan_id`, `date_local`, `status`).",
     "- 'save_memory' (`topic`, `content`, `category`, `pinned`), 'delete_memory' (`memory_id`).",
     "- 'price_radar', 'crypto_alert', 'running_rpe', 'log_run'.",
     "- Si es solo consulta o charla, devuelve actions: [].",
@@ -1409,9 +1520,9 @@ async function generateDailyBriefing(
     briefing_markdown: markdown,
     model_used: modelUsed,
     counts: {
-      today_events: (context.today_events as unknown[]).length,
-      pending_notes: (context.pending_notes as unknown[]).length,
-      watched_deals: (context.watched_deals as unknown[]).length,
+      today_events: Array.isArray(context.today_events) ? context.today_events.length : 0,
+      pending_notes: Array.isArray(context.pending_reminders) ? context.pending_reminders.length : 0,
+      watched_deals: Array.isArray(context.watched_deals) ? context.watched_deals.length : 0,
     },
   };
 }
@@ -2192,7 +2303,7 @@ async function updateAgendaEventWithCalendar(
   if (googleEventId) {
     const calRes = await callGoogleCalendarWebhook({
       action: "update",
-      eventId: googleEventId,
+      eventId: String(googleEventId).split("__")[0],
       title: nextTitle,
       startIso: nextStart.toISOString(),
       endIso: nextEnd.toISOString(),
@@ -2216,6 +2327,7 @@ async function updateAgendaEventWithCalendar(
     }
   }
 
+  const dateChanged = Boolean(input.event_date) && Math.abs(Date.parse(existing.event_date) - nextStart.getTime()) >= 60000;
   const { data: updated, error: updErr } = await supabase
     .from("agenda_events")
     .update({
@@ -2224,6 +2336,7 @@ async function updateAgendaEventWithCalendar(
       notes: nextNotes || null,
       synced_google_cal: googleSynced,
       google_event_id: googleEventId,
+      ...(dateChanged ? { notified_at: null } : {}),
     })
     .eq("id", input.event_id)
     .select("*")
@@ -3373,7 +3486,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     : "Europe/Madrid";
 
   if (mode === "health") {
-    const [gcal, dealsCheck, memCheck, habCheck, chatCheck, healthCheck, convCheck, xProfCheck, xDigCheck] = await Promise.all([
+    const [gcal, dealsCheck, memCheck, habCheck, chatCheck, healthCheck, convCheck, xProfCheck, xDigCheck, integrationsRes] = await Promise.all([
       pingGoogleAppsScriptV2(),
       supabase.from("deal_findings").select("id").limit(1),
       supabase.from("twin_memory").select("id").limit(1),
@@ -3383,7 +3496,29 @@ Deno.serve(async (req: Request): Promise<Response> => {
       supabase.from("chat_conversations").select("id").limit(1),
       supabase.from("crypto_x_profiles").select("id").limit(1),
       supabase.from("crypto_daily_digests").select("id").limit(1),
+      supabase.from("app_integrations").select("provider, config").in("provider", ["strava", "intervals"]),
     ]);
+    const intMap = new Map<string, Record<string, unknown>>();
+    if (!integrationsRes.error) {
+      for (const row of integrationsRes.data ?? []) {
+        if (row.provider && row.config && typeof row.config === "object") {
+          intMap.set(String(row.provider), row.config as Record<string, unknown>);
+        }
+      }
+    }
+    const envVal = (k: string) => {
+      const v = Deno.env.get(k)?.trim() || "";
+      return v && !v.startsWith("tu_") ? v : "";
+    };
+    const stDb = intMap.get("strava") || {};
+    const ivDb = intMap.get("intervals") || {};
+    const hasStrava = Boolean(
+      (String(stDb.client_id || envVal("STRAVA_CLIENT_ID")).trim()) &&
+      (String(stDb.client_secret || envVal("STRAVA_CLIENT_SECRET")).trim()) &&
+      (String(stDb.refresh_token || envVal("STRAVA_REFRESH_TOKEN")).trim()),
+    );
+    const hasIntervals = Boolean(String(ivDb.api_key || envVal("INTERVALS_API_KEY")).trim());
+
     return jsonResponse({
       ok: true,
       has_google_cal_webhook: gcal.configured,
@@ -3393,8 +3528,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       has_v3_tables: !memCheck.error && !habCheck.error && !chatCheck.error && !healthCheck.error,
       has_v4_tables: !convCheck.error && !xProfCheck.error && !xDigCheck.error,
       has_ios_shortcut_secret: Boolean(iosShortcutSecret),
-      has_strava_config: Boolean(Deno.env.get("STRAVA_CLIENT_ID") && Deno.env.get("STRAVA_REFRESH_TOKEN")),
-      has_intervals_config: Boolean(Deno.env.get("INTERVALS_API_KEY") && Deno.env.get("INTERVALS_ATHLETE_ID")),
+      has_strava_config: hasStrava,
+      strava_summit: Boolean(stDb.summit),
+      has_intervals_config: hasIntervals,
       has_apify_config: Boolean(Deno.env.get("APIFY_API_TOKEN")),
       models: GEMINI_MODELS,
     });
@@ -3602,7 +3738,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       if (existing?.google_event_id) {
         await callGoogleCalendarWebhook({
           action: "delete",
-          eventId: existing.google_event_id,
+          eventId: String(existing.google_event_id).split("__")[0],
         });
       }
 
@@ -3758,6 +3894,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let modelUsed = "";
   let autoRoute: GeminiAutoRoute = "auto-fast";
   try {
+    if (text && /\b(agenda|cita|citas|calendario|evento|quedar|quedada|reuni[oó]n|ma[nñ]ana|hoy|semana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i.test(text)) {
+      await Promise.race([
+        syncBidirectionalCalendar(supabase).catch(() => null),
+        new Promise((r) => setTimeout(r, 3500)),
+      ]);
+    }
     const contextData = await fetchUserContext(supabase, timezone);
     const aiOut = await askGeminiAssistant({
       text,
@@ -3793,6 +3935,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             isoInput: action.event_date,
             rawText: effectiveRawText,
             timezone,
+            fallbackReplyText: classified.reply,
           });
           const result = await createAgendaEventWithCalendar(supabase, {
             title,
@@ -3805,11 +3948,40 @@ Deno.serve(async (req: Request): Promise<Response> => {
             type: "agenda_event",
             table: "agenda_events",
             google_synced: result.google_synced,
+            ...(result.google_error ? { google_error: result.google_error } : {}),
             record: { ...result.record, local_date: localP.ymd, local_time: localP.hm },
           });
+          if (!result.google_synced && result.google_error) {
+            errors.push({ action: "google_calendar_sync", error: `Guardado en local pero no en Google Calendar: ${result.google_error}` });
+          }
         } else if (action.type === "update_agenda_event") {
-          const eventId = (action.event_id ?? "").trim();
-          if (!eventId) throw new Error("Falta event_id para actualizar cita.");
+          const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          let eventId = (action.event_id ?? "").trim();
+          let existingEvent: { id: string; title: string; event_date: string } | null = null;
+          if (eventId && uuidRe.test(eventId)) {
+            const { data } = await supabase
+              .from("agenda_events")
+              .select("id, title, event_date")
+              .eq("id", eventId)
+              .maybeSingle();
+            existingEvent = data;
+          }
+          if (!existingEvent && action.title) {
+            const { data: candidates } = await supabase
+              .from("agenda_events")
+              .select("id, title, event_date")
+              .ilike("title", `%${action.title.trim()}%`)
+              .gte("event_date", new Date(Date.now() - 24 * 3600 * 1000).toISOString())
+              .order("event_date", { ascending: true })
+              .limit(1);
+            if (candidates?.[0]) {
+              existingEvent = candidates[0];
+              eventId = candidates[0].id;
+            }
+          }
+          if (!existingEvent || !eventId) throw new Error("No encontré esa cita para actualizarla.");
+
+          const existingLocal = getLocalPartsInTimezone(new Date(existingEvent.event_date), timezone);
           const hasTimeUpdate = Boolean(action.date_local || action.time_local || action.event_date);
           const resolvedIso = hasTimeUpdate
             ? resolveEventDateTime({
@@ -3818,6 +3990,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
                 isoInput: action.event_date,
                 rawText: effectiveRawText,
                 timezone,
+                defaultDateYmd: existingLocal.ymd,
+                defaultTimeHm: existingLocal.hm,
+                fallbackReplyText: classified.reply,
               })
             : undefined;
           const result = await updateAgendaEventWithCalendar(supabase, {
@@ -3835,15 +4010,36 @@ Deno.serve(async (req: Request): Promise<Response> => {
             record: { ...result.record, local_date: localP.ymd, local_time: localP.hm },
           });
         } else if (action.type === "delete_agenda_event") {
-          const eventId = (action.event_id ?? "").trim();
-          if (!eventId) throw new Error("Falta event_id para borrar.");
-          const { data: existing } = await supabase
-            .from("agenda_events")
-            .select("id, title, google_event_id")
-            .eq("id", eventId)
-            .maybeSingle();
+          const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          let eventId = (action.event_id ?? "").trim();
+          let existing: { id: string; title: string; google_event_id: string | null } | null = null;
+          if (eventId && uuidRe.test(eventId)) {
+            const { data } = await supabase
+              .from("agenda_events")
+              .select("id, title, google_event_id")
+              .eq("id", eventId)
+              .maybeSingle();
+            existing = data;
+          }
+          if (!existing && action.title) {
+            const { data: candidates } = await supabase
+              .from("agenda_events")
+              .select("id, title, google_event_id")
+              .ilike("title", `%${action.title.trim()}%`)
+              .gte("event_date", new Date(Date.now() - 24 * 3600 * 1000).toISOString())
+              .order("event_date", { ascending: true })
+              .limit(1);
+            if (candidates?.[0]) {
+              existing = candidates[0];
+              eventId = candidates[0].id;
+            }
+          }
+          if (!eventId) throw new Error("Falta event_id o título válido para borrar la cita.");
           if (existing?.google_event_id) {
-            await callGoogleCalendarWebhook({ action: "delete", eventId: existing.google_event_id });
+            await callGoogleCalendarWebhook({
+              action: "delete",
+              eventId: String(existing.google_event_id).split("__")[0],
+            });
           }
           const { error: delErr } = await supabase.from("agenda_events").delete().eq("id", eventId);
           if (delErr) throw delErr;
@@ -3882,19 +4078,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
         } else if (action.type === "inbox_note") {
           const content = (action.content ?? "").trim() || effectiveRawText;
           const category = (action.category ?? "general").trim().toLowerCase() || "general";
-          const hasRemind = Boolean(action.remind_date_local || action.remind_time_local || action.remind_at);
+          const remindDate = action.remind_date_local || action.date_local;
+          const remindTime = action.remind_time_local || action.time_local;
+          const hasRemind = Boolean(remindTime || action.remind_at || (remindDate && /\b(av[ií]sa|recu[eé]rda|alarma|notific|push)\b/i.test(effectiveRawText)));
           const remindAt = hasRemind
             ? resolveEventDateTime({
-                dateLocal: action.remind_date_local,
-                timeLocal: action.remind_time_local,
+                dateLocal: remindDate || action.due_date,
+                timeLocal: remindTime || "09:00",
                 isoInput: action.remind_at,
                 rawText: effectiveRawText,
                 timezone,
+                defaultHoursAhead: 2,
+                fallbackReplyText: classified.reply,
               })
             : null;
-          const dueDate = action.due_date && /^\d{4}-\d{2}-\d{2}$/.test(action.due_date)
-            ? action.due_date
-            : null;
+          const remindLocal = remindAt ? getLocalPartsInTimezone(new Date(remindAt), timezone) : null;
+          const rawDue = action.due_date || action.date_local;
+          const dueDate = rawDue && /^\d{4}-\d{2}-\d{2}$/.test(rawDue)
+            ? rawDue
+            : (remindLocal ? remindLocal.ymd : null);
           const payload: Record<string, unknown> = {
             content,
             category,
@@ -3912,7 +4114,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
             .select("id, content, category, priority, due_date, is_shopping, remind_at")
             .single();
           if (error) throw error;
-          executed.push({ type: "inbox_note", table: "inbox_notes", record: data });
+          executed.push({
+            type: "inbox_note",
+            table: "inbox_notes",
+            record: {
+              ...data,
+              ...(remindLocal ? { local_remind_date: remindLocal.ymd, local_remind_time: remindLocal.hm } : {}),
+            },
+          });
         } else if (action.type === "shopping_item") {
           const items = Array.isArray(action.items) && action.items.length > 0
             ? action.items.map((x) => String(x).trim()).filter(Boolean)
@@ -4098,6 +4307,35 @@ Deno.serve(async (req: Request): Promise<Response> => {
             .eq("planned_date", runDateYmd)
             .in("status", ["planned", "adapted"]);
           executed.push({ type: "log_run", table: "running_activities", record: savedRun });
+        } else if (action.type === "update_training_plan") {
+          const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          let planId = (action.plan_id ?? "").trim();
+          if (!planId || !uuidRe.test(planId)) {
+            const { data: nextPlans } = await supabase
+              .from("training_plan")
+              .select("id")
+              .in_("status", ["planned", "adapted"])
+              .order("planned_date", { ascending: true })
+              .limit(1);
+            if (nextPlans?.[0]?.id) planId = String(nextPlans[0].id);
+          }
+          if (!planId) throw new Error("No encontré la sesión de entreno a modificar.");
+          const upd: Record<string, unknown> = {};
+          if (action.date_local && /^\d{4}-\d{2}-\d{2}$/.test(action.date_local)) {
+            upd.planned_date = action.date_local;
+          }
+          if (action.status && ["planned", "completed", "skipped", "adapted"].includes(action.status)) {
+            upd.status = action.status;
+          }
+          if (Object.keys(upd).length === 0) throw new Error("Sin cambios válidos en el entreno.");
+          const { data: updPlan, error: planErr } = await supabase
+            .from("training_plan")
+            .update(upd)
+            .eq("id", planId)
+            .select("id, planned_date, session_type, status")
+            .single();
+          if (planErr) throw planErr;
+          executed.push({ type: "update_training_plan", table: "training_plan", record: updPlan });
         }
       } catch (err) {
         errors.push({ action, error: formatError(err) });

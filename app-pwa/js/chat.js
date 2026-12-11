@@ -64,10 +64,23 @@ function formatActionBadge(item) {
     const hhmm = rec.local_time || (rec.event_date ? formatTimeOnly(rec.event_date) : "");
     return `Agenda${calLabel}: ${rec.title || "Evento"}${dateStr || hhmm ? ` (${dateStr}${hhmm})` : ""}`;
   }
-  if (item.type === "update_agenda_event") return `Cita actualizada: ${rec.title || "Evento"}`;
+  if (item.type === "update_agenda_event") {
+    const dateStr = rec.local_date ? `${formatDateOnly(rec.local_date)} ` : "";
+    const hhmm = rec.local_time || (rec.event_date ? formatTimeOnly(rec.event_date) : "");
+    return `Cita actualizada: ${rec.title || "Evento"}${dateStr || hhmm ? ` (${dateStr}${hhmm})` : ""}`;
+  }
   if (item.type === "delete_agenda_event") return `Cita borrada: ${rec.title || "Evento"}`;
   if (item.type === "price_radar") return `Chollo vigilado: ${rec.product_name}`;
-  if (item.type === "inbox_note") return `Tarea [${rec.project || rec.category || "general"}]`;
+  if (item.type === "inbox_note") {
+    const rDate = rec.local_remind_date || rec.due_date;
+    const rTime = rec.local_remind_time;
+    const when = rDate || rTime ? ` (${rDate ? formatDateOnly(rDate) : ""}${rDate && rTime ? " · " : ""}${rTime || ""})` : "";
+    return `Recordatorio${when}: ${String(rec.content || "").slice(0, 32)}`;
+  }
+  if (item.type === "update_training_plan") {
+    const dStr = rec.planned_date ? formatDateOnly(rec.planned_date) : "";
+    return `Entreno actualizado${dStr ? ` (${dStr})` : ""}`;
+  }
   if (item.type === "shopping_item") return `Compra: ${rec.content || "Artículo"}`;
   if (item.type === "complete_note") return `Hecha: ${rec.content || "Nota"}`;
   if (item.type === "save_memory") return `Memoria: ${rec.topic || "Dato"}`;

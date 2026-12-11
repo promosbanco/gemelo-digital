@@ -96,7 +96,11 @@ def run_reminders(dry_run: bool = False) -> int:
         ev_dt = _parse_iso(ev.get("event_date"))
         if not ev_dt:
             continue
-        local_hhmm = ev_dt.astimezone(MADRID_TZ).strftime("%H:%M")
+        local_dt = ev_dt.astimezone(MADRID_TZ)
+        # No lanzar aviso Push "En breve (2h antes)" para eventos de día completo (00:00 exactas)
+        if local_dt.hour == 0 and local_dt.minute == 0:
+            continue
+        local_hhmm = local_dt.strftime("%H:%M")
         title = f"📅 En breve: {ev['title']}"
         body = f"A las {local_hhmm}" + (f" · {ev['notes']}" if ev.get("notes") else "")
         logger.info("Recordatorio evento -> %s (%s)", title, body)
@@ -224,9 +228,16 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
     except Exception:
         pass
 
+    def _fmt_ev_time(raw_iso: str | None) -> str:
+        dt = _parse_iso(raw_iso)
+        if not dt:
+            return ""
+        loc = dt.astimezone(MADRID_TZ)
+        return "Todo el día" if (loc.hour == 0 and loc.minute == 0) else loc.strftime("%H:%M")
+
     formatted_events = [
         {
-            "time": _parse_iso(e["event_date"]).astimezone(MADRID_TZ).strftime("%H:%M") if _parse_iso(e.get("event_date")) else "",
+            "time": _fmt_ev_time(e.get("event_date")),
             "title": e["title"],
         }
         for e in events_today

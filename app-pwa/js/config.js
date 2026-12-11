@@ -8,7 +8,7 @@ export const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v6.3"
+  PWA_VERSION: "v6.4"
 };
 
 export const isConfigured =
@@ -81,6 +81,9 @@ export const state = {
   currentNextWorkout: null,
   cachedRuns: [],
   cachedHealthMetrics: [],
+  stravaConnected: false,
+  stravaMeta: null,
+  lastStravaSyncAt: 0,
 
   // Alertas de producto multi-web
   lastDealsScanAt: 0,

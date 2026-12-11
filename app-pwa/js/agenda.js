@@ -48,12 +48,16 @@ export async function syncGoogleCalendarAuto({ force = false, silent = false } =
         statusEl.classList.remove("hidden");
         statusEl.classList.add("is-warn");
       } else {
-        statusEl.textContent = `Google Calendar al día (${nowTime})`;
+        const syncedTotal = (state.cachedEvents || []).length;
+        statusEl.textContent = `Google Calendar al día (${nowTime}) · ${syncedTotal} citas`;
         statusEl.classList.remove("hidden", "is-warn");
       }
     }
     if (!silent) showToast("Google Calendar sincronizado.");
     await loadAgendaAndNotes();
+    if (statusEl && !res.needs_apps_script_update) {
+      statusEl.textContent = `Google Calendar al día (${nowTime}) · ${(state.cachedEvents || []).length} citas`;
+    }
   } catch (err) {
     if (statusEl) {
       statusEl.textContent = err.message;
@@ -132,7 +136,7 @@ function syncQuickJumpPills(todayYmd) {
 function renderTimelineCard(entry, showDayPrefix = false) {
   if (entry.kind === "event") {
     const ev = entry.item;
-    const rel = formatRelativeEventTime(ev.event_date);
+    const rel = entry.isAllDay ? "Todo el día" : formatRelativeEventTime(ev.event_date);
     const dayTag = showDayPrefix ? `${formatDateOnly(entry.ymd)} · ` : "";
     return `
       <article class="item-card is-clickable" data-open-event="${escapeHtml(ev.id)}">
@@ -196,11 +200,14 @@ function buildDayTimelineEntries(targetYmd) {
 
   const timeline = [];
   for (const evItem of dayEvents) {
+    const evDt = new Date(evItem.event_date);
+    const isAllDay = evDt.getHours() === 0 && evDt.getMinutes() === 0;
     timeline.push({
       kind: "event",
       ymd: targetYmd,
-      sortKey: new Date(evItem.event_date).getTime(),
-      timeLabel: formatTimeOnly(evItem.event_date),
+      sortKey: isAllDay ? new Date(`${targetYmd}T00:00:00`).getTime() : evDt.getTime(),
+      timeLabel: isAllDay ? "Todo el día" : formatTimeOnly(evItem.event_date),
+      isAllDay,
       item: evItem
     });
   }
@@ -287,10 +294,10 @@ export function renderCalendarView() {
     dayItemsEl.innerHTML = timeline.map((entry) => renderTimelineCard(entry, false)).join("");
   }
 
-  // Próximos 7 días (excluyendo el día ya mostrado arriba)
+  // Próximos 30 días (excluyendo el día ya mostrado arriba)
   if (upcomingSectionEl && upcomingListEl) {
     const upcomingEntries = [];
-    for (let d = 0; d <= 7; d += 1) {
+    for (let d = 0; d <= 30; d += 1) {
       const ymd = addDaysYmd(todayYmd, d);
       if (ymd === state.selectedCalDate) continue;
       upcomingEntries.push(...buildDayTimelineEntries(ymd));
@@ -301,7 +308,7 @@ export function renderCalendarView() {
     } else {
       upcomingSectionEl.classList.remove("hidden");
       upcomingListEl.innerHTML = upcomingEntries
-        .slice(0, 12)
+        .slice(0, 20)
         .map((entry) => renderTimelineCard(entry, true))
         .join("");
     }

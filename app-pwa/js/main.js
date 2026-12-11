@@ -14,7 +14,7 @@ import {
   openReminderModal,
   syncGoogleCalendarAuto
 } from "./agenda.js";
-import { initRunning, loadRunning } from "./running.js";
+import { initRunning, loadRunning, syncStravaAction } from "./running.js";
 import { initDeals, loadPrices, openPriceWatchModal } from "./deals.js";
 import { initCrypto, loadCryptoX } from "./crypto.js";
 import { initAspecto, loadAspectNotes, openAspectNoteModal } from "./aspecto.js";
@@ -80,6 +80,9 @@ state.hooks.switchTab = switchTab;
 state.hooks.onTabActivated = (tabName) => {
   if (!state.currentSession) return;
   if (tabName === "agenda") syncGoogleCalendarAuto({ silent: true });
+  else if (tabName === "running" && state.stravaConnected && Date.now() - state.lastStravaSyncAt > 15 * 60 * 1000) {
+    syncStravaAction({ resyncRecent: false, silent: true });
+  }
   else if (tabName === "prices") loadPrices();
   else if (tabName === "crypto") loadCryptoX();
   else if (tabName === "aspecto") loadAspectNotes();

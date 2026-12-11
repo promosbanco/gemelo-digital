@@ -21,7 +21,7 @@ def _parse_iso(raw: str | None) -> datetime | None:
         return None
 
 
-def sync_google_calendar(days_back: int = 1, days_ahead: int = 30) -> dict[str, Any]:
+def sync_google_calendar(days_back: int = 2, days_ahead: int = 90) -> dict[str, Any]:
     """Sincronización bidireccional segura entre Supabase agenda_events y Google Calendar."""
     webhook_url = get_env_optional("GOOGLE_CAL_WEBHOOK_URL")
     webhook_secret = get_env_optional("GOOGLE_CAL_WEBHOOK_SECRET")
@@ -30,7 +30,10 @@ def sync_google_calendar(days_back: int = 1, days_ahead: int = 30) -> dict[str, 
         return {"ok": True, "skipped": True, "pushed": 0, "pulled": 0, "updated": 0, "deleted": 0}
 
     supabase = get_supabase()
-    yesterday_iso = (datetime.now(timezone.utc) - timedelta(days=days_back)).isoformat()
+    now_dt = datetime.now(timezone.utc)
+    yesterday_iso = (now_dt - timedelta(days=days_back)).isoformat()
+    max_window_dt = now_dt + timedelta(days=max(1, days_ahead - 1))
+    max_window_iso = max_window_dt.isoformat()
 
     pushed = 0
     pulled = 0
@@ -113,6 +116,7 @@ def sync_google_calendar(days_back: int = 1, days_ahead: int = 30) -> dict[str, 
             .select("id, title, event_date, notes, google_event_id")
             .not_.is_("google_event_id", "null")
             .gte("event_date", yesterday_iso)
+            .lte("event_date", max_window_iso)
             .execute()
             .data
             or []
@@ -120,30 +124,38 @@ def sync_google_calendar(days_back: int = 1, days_ahead: int = 30) -> dict[str, 
         local_by_gid = {str(r["google_event_id"]): r for r in local_synced if r.get("google_event_id")}
         seen_gids: set[str] = set()
 
+        id_occurrences: dict[str, int] = {}
         for g_ev in payload["events"]:
-            gid = str(g_ev.get("eventId") or "").strip()
+            raw_id = str(g_ev.get("eventId") or "").strip()
+            if raw_id:
+                id_occurrences[raw_id] = id_occurrences.get(raw_id, 0) + 1
+
+        for g_ev in payload["events"]:
+            raw_gid = str(g_ev.get("eventId") or "").strip()
             start_dt = _parse_iso(g_ev.get("startIso"))
-            if not gid or not start_dt:
+            if not raw_gid or not start_dt:
                 continue
+            start_iso = start_dt.isoformat()
+            gid = f"{raw_gid}__{start_iso[:10]}" if id_occurrences.get(raw_gid, 0) > 1 else raw_gid
             seen_gids.add(gid)
 
             title = str(g_ev.get("title") or "(Sin título)").strip()
             notes = str(g_ev.get("description") or "").strip() or None
-            start_iso = start_dt.isoformat()
 
             existing = local_by_gid.get(gid)
             if existing:
                 ex_dt = _parse_iso(existing.get("event_date"))
                 same_date = ex_dt is not None and abs((ex_dt - start_dt).total_seconds()) < 60
                 if existing.get("title") != title or not same_date or (existing.get("notes") or None) != notes:
-                    supabase.table("agenda_events").update(
-                        {
-                            "title": title,
-                            "event_date": start_iso,
-                            "notes": notes,
-                            "synced_google_cal": True,
-                        }
-                    ).eq("id", existing["id"]).execute()
+                    upd_payload: dict[str, Any] = {
+                        "title": title,
+                        "event_date": start_iso,
+                        "notes": notes,
+                        "synced_google_cal": True,
+                    }
+                    if not same_date:
+                        upd_payload["notified_at"] = None
+                    supabase.table("agenda_events").update(upd_payload).eq("id", existing["id"]).execute()
                     updated += 1
             else:
                 try:
@@ -160,12 +172,11 @@ def sync_google_calendar(days_back: int = 1, days_ahead: int = 30) -> dict[str, 
                 except Exception as exc:
                     logger.debug("Omitiendo inserción duplicada %s: %s", gid, exc)
 
-        now_dt = datetime.now(timezone.utc)
         for gid, local_row in local_by_gid.items():
             if gid in seen_gids:
                 continue
             ev_dt = _parse_iso(local_row.get("event_date"))
-            if ev_dt and ev_dt >= now_dt - timedelta(hours=1):
+            if ev_dt and (now_dt - timedelta(hours=1)) <= ev_dt <= max_window_dt:
                 supabase.table("agenda_events").delete().eq("id", local_row["id"]).execute()
                 deleted += 1
 

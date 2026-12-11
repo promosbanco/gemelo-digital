@@ -1453,6 +1453,50 @@ body {
   font-weight: 600;
 }
 
+.zones-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.zone-bar-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 70px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.zone-label {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.zone-label small {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.zone-track {
+  height: 8px;
+  background: var(--bg-elevated);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.zone-fill {
+  height: 100%;
+  border-radius: 99px;
+}
+
+.zone-val {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
 /* Chollos */
 .search-pill-bar {
   display: flex;

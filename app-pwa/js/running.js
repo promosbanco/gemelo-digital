@@ -173,9 +173,53 @@ function openRunDetailModal(act) {
     kpis.push(["Altitud mín / máx", `${act.elev_low ?? "—"} / ${act.elev_high ?? "—"} m`]);
   }
   if (act.calories) kpis.push(["Calorías", `${act.calories} kcal`]);
+  if (act.suffer_score != null) kpis.push(["Esfuerzo relativo", `${Math.round(act.suffer_score)}`]);
+  if (act.hr_zones_json?.gear_name) kpis.push(["Zapatillas", String(act.hr_zones_json.gear_name)]);
   if (act.avg_stride_length_m) kpis.push(["Zancada", `${act.avg_stride_length_m} m`]);
   if (act.ground_contact_time_ms) kpis.push(["Contacto suelo", `${act.ground_contact_time_ms} ms`]);
   if (act.vertical_oscillation_cm) kpis.push(["Oscilación vert.", `${act.vertical_oscillation_cm} cm`]);
+
+  const hrZones = Array.isArray(act.hr_zones_json?.heartrate) ? act.hr_zones_json.heartrate : [];
+  const totalZoneSec = hrZones.reduce((acc, z) => acc + (Number(z.time_sec) || 0), 0);
+  const zoneColors = ["#94a3b8", "#3b82f6", "#10b981", "#f59e0b", "#ef4444"];
+  const hrZonesHtml = hrZones.length > 0 && totalZoneSec > 0
+    ? `
+      <div class="soft-card" style="padding:12px;">
+        <div class="micro-label" style="margin-bottom:8px;">Zonas de FC (Strava Pro)</div>
+        <div class="zones-bars">
+          ${hrZones
+            .map((z, idx) => {
+              const sec = Number(z.time_sec) || 0;
+              const pct = Math.round((sec / totalZoneSec) * 100);
+              const range = z.max && Number(z.max) > 0 ? `${z.min}–${z.max}` : `${z.min}+`;
+              const minTxt = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+              return `
+                <div class="zone-bar-row">
+                  <span class="zone-label">Z${z.zone} <small>${escapeHtml(range)}</small></span>
+                  <div class="zone-track"><div class="zone-fill" style="width:${pct}%; background:${zoneColors[idx % zoneColors.length]};"></div></div>
+                  <span class="zone-val">${minTxt} (${pct}%)</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const bestEfforts = Array.isArray(act.hr_zones_json?.best_efforts) ? act.hr_zones_json.best_efforts : [];
+  const bestEffortsHtml = bestEfforts.length > 0
+    ? `
+      <div class="soft-card" style="padding:12px;">
+        <div class="micro-label" style="margin-bottom:6px;">Mejores esfuerzos</div>
+        <div class="metrics-row">
+          ${bestEfforts
+            .map((e) => `<span class="metric-pill">${e.pr_rank === 1 ? "🥇 " : ""}<strong>${escapeHtml(e.name)}</strong> ${escapeHtml(formatDuration(e.time_sec))}</span>`)
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
 
   const streams = act.streams_json || null;
   const chartsHtml = streams
@@ -223,6 +267,8 @@ function openRunDetailModal(act) {
         ${kpis.map(([k, v]) => `<div class="kpi-box"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("")}
       </div>
       ${chartsHtml}
+      ${hrZonesHtml}
+      ${bestEffortsHtml}
       ${splitsHtml}
       <form id="m-run-rpe-form" class="soft-card stack-form">
         <div class="field">
@@ -257,22 +303,22 @@ function openRunDetailModal(act) {
 
 function openConnectStravaModal() {
   openModal(
-    "Conectar Strava API (gratis)",
+    "Conectar Strava Pro API",
     `
     <div class="stack-form">
       <div class="ai-reason-box">
-        Sincroniza automáticamente tus carreras del Apple Watch (potencia, cadencia, FC, altitud y splits).
-        Activa en la app Strava de tu iPhone: <strong>Ajustes → Gestionar apps → Salud → Subidas automáticas</strong>.
+        Sincroniza automáticamente tus carreras con potencia, cadencia, zonas de FC (Strava Pro), mejores esfuerzos, splits y streams.<br>
+        En <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener noreferrer">strava.com/settings/api</a> pon como <strong>Dominio de devolución de autorización</strong>: <code>localhost</code>.
       </div>
       <form id="m-strava-cfg-form" class="stack-form">
         <div class="field-row">
           <div class="field"><label for="m-st-cid">Client ID</label><input id="m-st-cid" type="text" required placeholder="Ej. 123456" /></div>
           <div class="field"><label for="m-st-csec">Client Secret</label><input id="m-st-csec" type="password" required placeholder="Tu Client Secret" /></div>
         </div>
-        <button id="m-st-auth-link-btn" class="btn btn-secondary btn-sm" type="button">1. Abrir autorización Strava ↗</button>
+        <button id="m-st-auth-link-btn" class="btn btn-secondary btn-sm" type="button">1. Abrir autorización Strava Pro ↗</button>
         <div class="field">
-          <label for="m-st-code">2. Pega el parámetro <code>code=...</code> de la URL devuelta (o tu Refresh Token)</label>
-          <input id="m-st-code" type="text" required placeholder="Pega el code o refresh_token" />
+          <label for="m-st-code">2. Pega la URL completa de vuelta (o solo el <code>code=...</code> / Refresh Token)</label>
+          <input id="m-st-code" type="text" required placeholder="http://localhost/exchange_token?code=... o code" />
         </div>
         <label class="remember-row"><input id="m-st-is-rt" type="checkbox" /> <span>Ya es un Refresh Token directo (no un code)</span></label>
         <button class="btn btn-primary btn-block" type="submit">Conectar y sincronizar carreras</button>
@@ -287,7 +333,7 @@ function openConnectStravaModal() {
       showToast("Introduce primero tu Client ID de strava.com/settings/api");
       return;
     }
-    const authUrl = `https://www.strava.com/oauth/authorize?client_id=${encodeURIComponent(cid)}&response_type=code&redirect_uri=http://localhost/exchange_token&approval_prompt=force&scope=activity:read_all`;
+    const authUrl = `https://www.strava.com/oauth/authorize?client_id=${encodeURIComponent(cid)}&response_type=code&redirect_uri=http://localhost/exchange_token&approval_prompt=force&scope=read,activity:read_all,profile:read_all`;
     window.open(authUrl, "_blank", "noopener,noreferrer");
   });
 
@@ -299,8 +345,12 @@ function openConnectStravaModal() {
     try {
       const client_id = document.getElementById("m-st-cid").value.trim();
       const client_secret = document.getElementById("m-st-csec").value.trim();
-      const val = document.getElementById("m-st-code").value.trim();
+      let val = document.getElementById("m-st-code").value.trim();
       const isRt = document.getElementById("m-st-is-rt").checked;
+      if (!isRt && val.includes("code=")) {
+        const m = /[?&]code=([^&\s]+)/i.exec(val);
+        if (m?.[1]) val = decodeURIComponent(m[1]).trim();
+      }
 
       const res = isRt
         ? await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
@@ -373,9 +423,41 @@ function openConnectIntervalsModal() {
   });
 }
 
-export async function syncStravaAction({ resyncRecent = false } = {}) {
+function renderStravaStatusCard(connected, meta) {
+  const el = document.getElementById("strava-status-bar");
+  if (!el) return;
+  el.classList.remove("hidden");
+  if (connected) {
+    const label = meta?.summit ? "Strava Pro" : "Strava";
+    const who = meta?.athlete_name ? ` · ${meta.athlete_name}` : "";
+    const lastSync = meta?.last_sync_at ? ` · Sync ${formatDateTime(meta.last_sync_at)}` : "";
+    el.innerHTML = `
+      <div class="row-between">
+        <div style="min-width:0;">
+          <span class="badge badge-success">✓ ${escapeHtml(label)}</span>
+          <span class="item-meta" style="display:inline; margin-left:6px;">${escapeHtml(who + lastSync)}</span>
+        </div>
+        <button id="strava-reconfig-btn" class="ghost-pill-btn" type="button">Config</button>
+      </div>
+    `;
+    document.getElementById("strava-reconfig-btn")?.addEventListener("click", openConnectStravaModal);
+  } else {
+    el.innerHTML = `
+      <div class="row-between">
+        <div>
+          <strong class="item-title" style="font-size:14px;">Strava Pro sin vincular</strong>
+          <div class="item-meta" style="margin-top:2px;">Conecta tu API de Strava para importar carreras y zonas automáticamente.</div>
+        </div>
+        <button id="strava-connect-cta-btn" class="btn btn-primary btn-sm" type="button">Conectar</button>
+      </div>
+    `;
+    document.getElementById("strava-connect-cta-btn")?.addEventListener("click", openConnectStravaModal);
+  }
+}
+
+export async function syncStravaAction({ resyncRecent = false, silent = false } = {}) {
   const btn = document.getElementById("sync-strava-btn");
-  if (btn) {
+  if (btn && !silent) {
     btn.disabled = true;
     btn.textContent = "↻ Sinc...";
   }
@@ -384,21 +466,24 @@ export async function syncStravaAction({ resyncRecent = false } = {}) {
       mode: "sync_strava",
       resync_recent: resyncRecent
     });
+    state.lastStravaSyncAt = Date.now();
     if (res.next_workout) {
       state.currentNextWorkout = res.next_workout;
       try { window.localStorage.setItem(STORAGE_KEYS.NEXT_WORKOUT, JSON.stringify(res.next_workout)); } catch {}
       renderNextWorkoutGuideCard(res.next_workout);
     }
-    showToast(res.coach_summary || "Strava sincronizado.");
+    if (!silent) showToast(res.coach_summary || "Strava sincronizado.");
     await loadRunning();
   } catch (err) {
-    if (/strava|credenciales|conecta/i.test(String(err.message || ""))) {
-      openConnectStravaModal();
-    } else {
-      showToast(err.message);
+    if (!silent) {
+      if (/strava|credenciales|conecta/i.test(String(err.message || ""))) {
+        openConnectStravaModal();
+      } else {
+        showToast(err.message);
+      }
     }
   } finally {
-    if (btn) {
+    if (btn && !silent) {
       btn.disabled = false;
       btn.textContent = "↻ Strava";
     }
@@ -450,6 +535,9 @@ export async function loadRunning() {
     hm = apiRes.health || null;
     totalCount = apiRes.all_plan_counts?.total || plans.length || 9;
     completedCount = apiRes.all_plan_counts?.completed || 0;
+    state.stravaConnected = Boolean(apiRes.integrations?.strava_connected);
+    state.stravaMeta = apiRes.integrations?.strava_meta || null;
+    renderStravaStatusCard(state.stravaConnected, state.stravaMeta);
   } catch {
     const [allPlanRes, planRes, actRes, healthRes] = await Promise.all([
       supabaseClient.from("training_plan").select("id, status"),
