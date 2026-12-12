@@ -25,6 +25,72 @@ function formatAuthorHandles(raw) {
     .join(", ");
 }
 
+function formatUsdTickerPrice(price) {
+  const n = Number(price);
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  return "$" + new Intl.NumberFormat("en-US", {
+    maximumFractionDigits: n >= 1000 ? 0 : 2
+  }).format(n);
+}
+
+function renderCryptoLiveTicker() {
+  const el = document.getElementById("crypto-live-ticker");
+  if (!el) return;
+  const quotes = state.cryptoQuotes || {};
+  const symbols = ["BTC", "ETH"];
+  el.innerHTML = symbols
+    .map((sym) => {
+      const q = quotes[sym];
+      const priceTxt = q?.price ? formatUsdTickerPrice(q.price) : "···";
+      const chg = Number(q?.change_24h);
+      let chgCls = "is-flat";
+      let chgTxt = "— 24h";
+      if (q && Number.isFinite(chg)) {
+        if (chg > 0.02) {
+          chgCls = "is-up";
+          chgTxt = `▲ +${chg.toFixed(1)}%`;
+        } else if (chg < -0.02) {
+          chgCls = "is-down";
+          chgTxt = `▼ ${chg.toFixed(1)}%`;
+        } else {
+          chgTxt = "0.0%";
+        }
+      }
+      return `
+        <div class="crypto-ticker-pill" role="button" tabindex="0" title="Toca para actualizar ${sym}">
+          <div class="crypto-ticker-left">
+            <span class="crypto-ticker-sym">${sym}</span>
+            <span class="crypto-ticker-price">${escapeHtml(priceTxt)}</span>
+          </div>
+          <span class="crypto-ticker-chg ${chgCls}">${escapeHtml(chgTxt)}</span>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+export async function loadCryptoLiveTicker({ force = false } = {}) {
+  if (!state.currentSession) return;
+  if (!force && state.cryptoQuotes && Date.now() - state.lastCryptoQuotesAt < 60 * 1000) {
+    renderCryptoLiveTicker();
+    return;
+  }
+  renderCryptoLiveTicker();
+  try {
+    const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, {
+      mode: "crypto_prices",
+      symbols: ["BTC", "ETH"]
+    });
+    if (res?.quotes) {
+      state.cryptoQuotes = res.quotes;
+      state.lastCryptoQuotesAt = Date.now();
+      renderCryptoLiveTicker();
+    }
+  } catch {
+    // Keep last known quotes or placeholder silently
+  }
+}
+
 function switchCryptoSubtab(subtab) {
   state.currentCryptoSubtab = subtab;
   document.querySelectorAll("#crypto-subtab-switch .seg-btn").forEach((btn) => {
@@ -237,6 +303,7 @@ function renderCryptoProfiles() {
 
 export async function loadCryptoX() {
   if (!supabaseClient) return;
+  loadCryptoLiveTicker();
   const [digRes, profRes] = await Promise.all([
     supabaseClient.from("crypto_daily_digests").select("*").order("updated_at", { ascending: false }).limit(1),
     supabaseClient.from("crypto_x_profiles").select("*").order("active", { ascending: false }).order("handle", { ascending: true })
@@ -261,6 +328,7 @@ export async function refreshCryptoXNow() {
   }
   try {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+    loadCryptoLiveTicker({ force: true });
     const res = await callEdgeFunction(CONFIG.EDGE_FUNCTION_NAME, { mode: "refresh_crypto_x", timezone });
     state.cryptoFilter = "all";
     await loadCryptoX();
@@ -282,6 +350,10 @@ export async function refreshCryptoXNow() {
 export function initCrypto() {
   document.querySelectorAll("#crypto-subtab-switch .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchCryptoSubtab(btn.getAttribute("data-cryptosub")));
+  });
+
+  document.getElementById("crypto-live-ticker")?.addEventListener("click", () => {
+    loadCryptoLiveTicker({ force: true });
   });
 
   document.getElementById("refresh-crypto-x-btn")?.addEventListener("click", refreshCryptoXNow);
