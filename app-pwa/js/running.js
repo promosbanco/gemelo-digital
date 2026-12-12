@@ -1,10 +1,11 @@
 // ============================================================================
-// RUNNING: API COMPLETA + STRAVA + INTERVALS.ICU + COACH IA
+// RUNNING: DISEÑO LIMPIO + COACH IA ELITE + STRAVA + APPLE FITNESS CADENCIA
 // ============================================================================
 
 import { CONFIG, STORAGE_KEYS, state } from "./config.js";
 import { callEdgeFunction, supabaseClient } from "./auth.js";
 import {
+  compressImageFileToJpegBase64,
   escapeHtml,
   formatDateOnly,
   formatDateTime,
@@ -14,113 +15,166 @@ import {
 } from "./utils.js";
 import { closeDrawer, closeModal, openModal, showToast } from "./ui.js";
 
-function renderNextWorkoutGuideCard(nextWorkout) {
+const DEFAULT_RUNNING_TIPS = [
+  {
+    icon: "👟",
+    title: "Cadencia 175–180 ppm",
+    text: "Pasos cortos y rápidos reducen impacto y mejoran tu economía a 4:30/km."
+  },
+  {
+    icon: "🎯",
+    title: "Salida controlada",
+    text: "En la San Silvestre no te cebes los primeros 2 km; guarda piernas para el último 3K."
+  },
+  {
+    icon: "💪",
+    title: "Fuerza + Pádel",
+    text: "Si juegas pádel en semana de carga, recorta 2–3 km la tirada larga del domingo."
+  }
+];
+
+function persistCoachState(coachState) {
+  state.coachState = coachState || null;
+  if (coachState?.next_workout) {
+    state.currentNextWorkout = coachState.next_workout;
+  }
+  try {
+    if (coachState) {
+      window.localStorage.setItem(STORAGE_KEYS.COACH_STATE, JSON.stringify(coachState));
+      if (coachState.next_workout) {
+        window.localStorage.setItem(STORAGE_KEYS.NEXT_WORKOUT, JSON.stringify(coachState.next_workout));
+      }
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function renderNextWorkoutGuideCard(coachState, fallbackPlan = null) {
   const el = document.getElementById("next-workout-guide");
   if (!el) return;
-  if (!nextWorkout) {
+
+  const nw = coachState?.next_workout || state.currentNextWorkout || null;
+  if (!nw && !fallbackPlan) {
     el.classList.add("hidden");
     el.innerHTML = "";
     return;
   }
+
+  const level = coachState?.readiness_level || "optimo";
+  const readinessCls = level === "fatiga" ? "is-fatiga" : level === "precaucion" ? "is-precaucion" : "is-optimo";
+  const readinessLabel = coachState?.readiness_label || (nw ? "Plan adaptado" : "Plan base");
+
+  if (nw) {
+    const diagnosis = coachState?.coach_diagnosis || nw.adaptation_reason || nw.race_readiness_note || "";
+    const metaPills = [
+      nw.target_distance_km ? `<strong>${escapeHtml(String(nw.target_distance_km))} km</strong>` : null,
+      nw.target_pace ? `Ritmo <strong>${escapeHtml(nw.target_pace)}</strong>` : null,
+      nw.target_hr_zone ? `FC <strong>${escapeHtml(nw.target_hr_zone)}</strong>` : null,
+      nw.target_cadence ? `Cadencia <strong>${escapeHtml(nw.target_cadence)}</strong>` : null
+    ].filter(Boolean);
+
+    el.classList.remove("hidden");
+    el.innerHTML = `
+      <div class="run-next-head">
+        <div style="min-width:0; flex:1;">
+          <div class="run-next-kicker">
+            <span>Próximo entreno · ${escapeHtml(formatDateOnly(nw.planned_date))}</span>
+            <span class="run-readiness-pill ${readinessCls}">${escapeHtml(readinessLabel)}</span>
+          </div>
+          <h3 class="run-next-title">${escapeHtml(nw.session_type)}</h3>
+        </div>
+      </div>
+
+      <div class="run-next-steps">
+        <div class="run-step-row">
+          <span class="run-step-label">Calentar</span>
+          <span class="run-step-text">${escapeHtml(nw.warmup)}</span>
+        </div>
+        <div class="run-step-row is-main">
+          <span class="run-step-label">Entreno</span>
+          <span class="run-step-text">${escapeHtml(nw.main_block)}</span>
+        </div>
+        <div class="run-step-row">
+          <span class="run-step-label">Soltar</span>
+          <span class="run-step-text">${escapeHtml(nw.cooldown)}</span>
+        </div>
+      </div>
+
+      ${metaPills.length ? `<div class="metrics-row">${metaPills.map((p) => `<span class="metric-pill">${p}</span>`).join("")}</div>` : ""}
+      ${diagnosis ? `<p class="run-diagnosis">${escapeHtml(diagnosis)}</p>` : ""}
+    `;
+    return;
+  }
+
+  // Fallback limpio usando la siguiente sesión del plan base antes de ejecutar Coach IA
   el.classList.remove("hidden");
   el.innerHTML = `
-    <div class="item-top">
-      <div>
-        <span class="badge badge-accent">Próximo entreno · ${escapeHtml(formatDateOnly(nextWorkout.planned_date))}</span>
-        <h3 class="item-title" style="margin-top:6px;">${escapeHtml(nextWorkout.session_type)}</h3>
+    <div class="run-next-head">
+      <div style="min-width:0; flex:1;">
+        <div class="run-next-kicker">
+          <span>Próximo entreno · ${escapeHtml(formatDateOnly(fallbackPlan.planned_date))}</span>
+          <span class="run-readiness-pill is-optimo">Plan base</span>
+        </div>
+        <h3 class="run-next-title">${escapeHtml(fallbackPlan.session_type)}</h3>
       </div>
-      <span class="badge badge-success">${escapeHtml(String(nextWorkout.target_distance_km ?? "?"))} km</span>
+      <span class="badge badge-success">${escapeHtml(String(fallbackPlan.target_distance_km ?? "?"))} km</span>
     </div>
-    <div class="item-meta">
-      <strong>Calentamiento:</strong> ${escapeHtml(nextWorkout.warmup)}<br>
-      <strong>Principal:</strong> ${escapeHtml(nextWorkout.main_block)}<br>
-      <strong>Enfriamiento:</strong> ${escapeHtml(nextWorkout.cooldown)}
+    <p class="run-diagnosis" style="margin-top:8px;">${escapeHtml(fallbackPlan.description)}</p>
+    <div class="metrics-row" style="align-items:center; justify-content:space-between;">
+      <span class="metric-pill">Ritmo <strong>${escapeHtml(fallbackPlan.target_pace || "Libre")}</strong></span>
+      <button id="run-quick-adapt-btn" class="btn btn-primary btn-sm" type="button">✨ Personalizar con Coach IA</button>
     </div>
-    <div class="metrics-row">
-      <span class="metric-pill">Ritmo: <strong>${escapeHtml(nextWorkout.target_pace)}</strong></span>
-      <span class="metric-pill">Foco: <strong>${escapeHtml(nextWorkout.key_focus)}</strong></span>
+  `;
+  document.getElementById("run-quick-adapt-btn")?.addEventListener("click", () => {
+    document.getElementById("adapt-plan-btn")?.click();
+  });
+}
+
+function renderRunningTipsCard(coachState) {
+  const el = document.getElementById("running-tips-card");
+  if (!el) return;
+  const tips = Array.isArray(coachState?.tips) && coachState.tips.length > 0
+    ? coachState.tips.slice(0, 4)
+    : DEFAULT_RUNNING_TIPS;
+
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="row-between" style="margin-bottom:8px;">
+      <span class="micro-label">Consejos para ti</span>
+      <span class="item-meta" style="margin:0; font-size:11.5px;">${coachState?.tips?.length ? "Coach IA" : "Base Sub 45"}</span>
     </div>
-    ${nextWorkout.race_readiness_note ? `<div class="item-meta" style="margin-top:8px;"><strong>Estado Sub 45:</strong> ${escapeHtml(nextWorkout.race_readiness_note)}</div>` : ""}
-    ${nextWorkout.adaptation_reason ? `<div class="ai-reason-box">${escapeHtml(nextWorkout.adaptation_reason)}</div>` : ""}
+    <div class="run-tips-list">
+      ${tips
+        .map(
+          (t) => `
+          <div class="run-tip-item">
+            <span class="run-tip-ico">${escapeHtml(t.icon || "💡")}</span>
+            <div class="run-tip-body">
+              <strong>${escapeHtml(t.title || "Consejo")}:</strong>
+              <span>${escapeHtml(t.text || "")}</span>
+            </div>
+          </div>
+        `
+        )
+        .join("")}
+    </div>
   `;
 }
 
-function renderRunningAnalytics(acts) {
-  const el = document.getElementById("running-analytics-card");
-  if (!el) return;
-  if (!acts || acts.length === 0) {
-    el.classList.add("hidden");
-    el.innerHTML = "";
-    return;
+function renderStravaStatusPill(connected, meta) {
+  const pill = document.getElementById("strava-status-pill");
+  if (!pill) return;
+  if (connected) {
+    const label = meta?.summit ? "Strava Pro ✓" : "Strava ✓";
+    pill.textContent = label;
+    pill.classList.add("is-connected");
+    pill.title = meta?.last_sync_at ? `Último sync: ${formatDateTime(meta.last_sync_at)}` : "Configurar Strava";
+  } else {
+    pill.textContent = "Conectar Strava";
+    pill.classList.remove("is-connected");
+    pill.title = "Vincular cuenta Strava";
   }
-
-  const now = new Date();
-  const dow = (now.getDay() + 6) % 7;
-  const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow);
-  weekStart.setHours(0, 0, 0, 0);
-  const weeklyKm = acts
-    .filter((a) => Date.parse(a.activity_date) >= weekStart.getTime())
-    .reduce((acc, a) => acc + (Number(a.distance_km) || 0), 0);
-  const weeklyPct = Math.min(100, Math.round((weeklyKm / 25) * 100));
-
-  const candidates = acts.filter((a) => Number(a.distance_km) >= 3 && Number(a.moving_time_sec) > 0);
-  let pred10kText = "—";
-  let predDeltaText = "Sube ≥3 km";
-  if (candidates.length > 0) {
-    let best = Infinity;
-    for (const c of candidates.slice(0, 6)) {
-      const pred = Number(c.moving_time_sec) * Math.pow(10 / Number(c.distance_km), 1.06);
-      if (pred < best) best = pred;
-    }
-    if (Number.isFinite(best)) {
-      const m = Math.floor(best / 60);
-      const s = Math.round(best % 60);
-      pred10kText = `${m}:${String(s).padStart(2, "0")}`;
-      const diff = Math.round(best - 45 * 60);
-      predDeltaText = diff <= 0 ? `${Math.abs(diff)}s bajo Sub 45 🎯` : `+${diff}s sobre Sub 45`;
-    }
-  }
-
-  const chartRuns = acts.slice(0, 6).reverse().filter((a) => Number(a.avg_pace_sec_km) > 150 && Number(a.avg_pace_sec_km) < 600);
-  let svgHtml = "";
-  if (chartRuns.length >= 2) {
-    const w = 300;
-    const h = 64;
-    const pad = 10;
-    const paces = chartRuns.map((r) => Number(r.avg_pace_sec_km));
-    const minP = Math.min(...paces, 270);
-    const maxP = Math.max(...paces, 350);
-    const span = Math.max(15, maxP - minP);
-    const pts = chartRuns.map((r, i) => ({
-      x: Number((pad + (i / (chartRuns.length - 1)) * (w - pad * 2)).toFixed(1)),
-      y: Number((pad + ((Number(r.avg_pace_sec_km) - minP) / span) * (h - pad * 2)).toFixed(1))
-    }));
-    const poly = pts.map((p) => `${p.x},${p.y}`).join(" ");
-    const goalY = Number((pad + ((270 - minP) / span) * (h - pad * 2)).toFixed(1));
-    svgHtml = `
-      <div class="pace-svg-wrap">
-        <svg viewBox="0 0 ${w} ${h}" width="100%" height="64" aria-label="Tendencia ritmo">
-          <line x1="${pad}" y1="${goalY}" x2="${w - pad}" y2="${goalY}" stroke="#10b981" stroke-dasharray="4 3" stroke-width="1.2" />
-          <polyline fill="none" stroke="#4285f4" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />
-          ${pts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="3.2" fill="#4285f4" />`).join("")}
-        </svg>
-      </div>
-    `;
-  }
-
-  el.classList.remove("hidden");
-  el.innerHTML = `
-    <div class="item-top">
-      <strong class="item-title">Progreso Sub 45</strong>
-      <span class="badge badge-accent">${escapeHtml(predDeltaText)}</span>
-    </div>
-    <div class="analytics-grid">
-      <div class="analytics-stat"><span>Semana / 25km</span><strong>${weeklyKm.toFixed(1)} km (${weeklyPct}%)</strong></div>
-      <div class="analytics-stat"><span>Proyección 10K</span><strong>${escapeHtml(pred10kText)}</strong></div>
-      <div class="analytics-stat"><span>Carreras</span><strong>${acts.length}</strong></div>
-    </div>
-    ${svgHtml}
-  `;
 }
 
 function buildStreamChartSvg(label, values, color, invert = false, unit = "") {
@@ -163,21 +217,20 @@ function openRunDetailModal(act) {
     ["Distancia", `${Number(act.distance_km).toFixed(2)} km`],
     ["Tiempo", formatDuration(act.moving_time_sec)],
     ["Ritmo medio", formatPace(act.avg_pace_sec_km)],
+    ["Cadencia", act.avg_cadence ? `${Math.round(act.avg_cadence)} ppm` : "—"],
     ["FC med / máx", `${act.avg_hr ? Math.round(act.avg_hr) : "—"} / ${act.max_hr ? Math.round(act.max_hr) : "—"} ppm`],
     ["Potencia media", act.avg_watts ? `${Math.round(act.avg_watts)} W` : "—"],
-    ["Potencia norm. / máx", `${act.weighted_avg_watts ? Math.round(act.weighted_avg_watts) : "—"} / ${act.max_watts ? Math.round(act.max_watts) : "—"} W`],
-    ["Cadencia", act.avg_cadence ? `${Math.round(act.avg_cadence)} spm` : "—"],
-    ["Desnivel +", act.elevation_gain != null ? `${Math.round(act.elevation_gain)} m` : "—"]
+    ["Desnivel +", act.elevation_gain != null ? `${Math.round(act.elevation_gain)} m` : "—"],
+    ["Esfuerzo", act.suffer_score != null ? `${Math.round(act.suffer_score)}` : "—"]
   ];
-  if (act.elev_high != null || act.elev_low != null) {
-    kpis.push(["Altitud mín / máx", `${act.elev_low ?? "—"} / ${act.elev_high ?? "—"} m`]);
-  }
-  if (act.calories) kpis.push(["Calorías", `${act.calories} kcal`]);
-  if (act.suffer_score != null) kpis.push(["Esfuerzo relativo", `${Math.round(act.suffer_score)}`]);
   if (act.hr_zones_json?.gear_name) kpis.push(["Zapatillas", String(act.hr_zones_json.gear_name)]);
   if (act.avg_stride_length_m) kpis.push(["Zancada", `${act.avg_stride_length_m} m`]);
   if (act.ground_contact_time_ms) kpis.push(["Contacto suelo", `${act.ground_contact_time_ms} ms`]);
   if (act.vertical_oscillation_cm) kpis.push(["Oscilación vert.", `${act.vertical_oscillation_cm} cm`]);
+
+  const missingAppleCadenceNote = !act.avg_cadence && act.source === "strava"
+    ? `<div class="ai-reason-box">Apple Workout no envía la cadencia a Strava. Sube una <strong>📷 Captura</strong> de Apple Fitness o escríbela abajo en 1 toque.</div>`
+    : "";
 
   const hrZones = Array.isArray(act.hr_zones_json?.heartrate) ? act.hr_zones_json.heartrate : [];
   const totalZoneSec = hrZones.reduce((acc, z) => acc + (Number(z.time_sec) || 0), 0);
@@ -185,7 +238,7 @@ function openRunDetailModal(act) {
   const hrZonesHtml = hrZones.length > 0 && totalZoneSec > 0
     ? `
       <div class="soft-card" style="padding:12px;">
-        <div class="micro-label" style="margin-bottom:8px;">Zonas de FC (Strava Pro)</div>
+        <div class="micro-label" style="margin-bottom:8px;">Zonas de FC</div>
         <div class="zones-bars">
           ${hrZones
             .map((z, idx) => {
@@ -226,6 +279,7 @@ function openRunDetailModal(act) {
     ? [
         buildStreamChartSvg("Ritmo", streams.pace_sec_km, "#4285f4", true, "/km"),
         buildStreamChartSvg("Frecuencia cardíaca", streams.hr, "#ef4444", false, " ppm"),
+        buildStreamChartSvg("Cadencia", streams.cadence, "#8b5cf6", false, " ppm"),
         buildStreamChartSvg("Potencia", streams.watts, "#f59e0b", false, " W"),
         buildStreamChartSvg("Perfil de altitud", streams.altitude, "#10b981", false, " m")
       ]
@@ -266,17 +320,22 @@ function openRunDetailModal(act) {
       <div class="kpi-grid">
         ${kpis.map(([k, v]) => `<div class="kpi-box"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("")}
       </div>
+      ${missingAppleCadenceNote}
       ${chartsHtml}
       ${hrZonesHtml}
       ${bestEffortsHtml}
       ${splitsHtml}
       <form id="m-run-rpe-form" class="soft-card stack-form">
         <div class="field">
+          <label for="m-run-cad-input">Cadencia media (ppm)</label>
+          <input id="m-run-cad-input" type="number" min="100" max="240" step="1" value="${act.avg_cadence ? Math.round(act.avg_cadence) : ""}" placeholder="Ej. 176" />
+        </div>
+        <div class="field">
           <label for="m-run-rpe-input">Sensaciones / RPE</label>
           <textarea id="m-run-rpe-input" rows="2" placeholder="¿Cómo te encontraste?">${escapeHtml(act.rpe_notes || "")}</textarea>
         </div>
         <div class="btn-group">
-          <button class="btn btn-primary btn-sm" style="flex:1;" type="submit">Guardar sensaciones</button>
+          <button class="btn btn-primary btn-sm" style="flex:1;" type="submit">Guardar datos</button>
           <button id="m-run-del-btn" class="btn btn-danger btn-sm" type="button">Borrar</button>
         </div>
       </form>
@@ -287,9 +346,14 @@ function openRunDetailModal(act) {
   document.getElementById("m-run-rpe-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const notes = document.getElementById("m-run-rpe-input").value.trim() || null;
-    await supabaseClient.from("running_activities").update({ rpe_notes: notes }).eq("id", act.id);
+    const rawCad = Number(document.getElementById("m-run-cad-input").value);
+    const avgCad = Number.isFinite(rawCad) && rawCad > 0 ? (rawCad < 120 ? Math.round(rawCad * 2) : Math.round(rawCad)) : null;
+    await supabaseClient
+      .from("running_activities")
+      .update({ rpe_notes: notes, avg_cadence: avgCad })
+      .eq("id", act.id);
     closeModal();
-    showToast("Sensaciones guardadas.");
+    showToast("Datos de carrera guardados.");
     await loadRunning();
   });
 
@@ -307,7 +371,7 @@ function openConnectStravaModal() {
     `
     <div class="stack-form">
       <div class="ai-reason-box">
-        Sincroniza automáticamente tus carreras con potencia, cadencia, zonas de FC (Strava Pro), mejores esfuerzos, splits y streams.<br>
+        Sincroniza automáticamente tus carreras con potencia, zonas de FC, mejores esfuerzos, splits y streams.<br>
         En <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener noreferrer">strava.com/settings/api</a> pon como <strong>Dominio de devolución de autorización</strong>: <code>localhost</code>.
       </div>
       <form id="m-strava-cfg-form" class="stack-form">
@@ -315,7 +379,7 @@ function openConnectStravaModal() {
           <div class="field"><label for="m-st-cid">Client ID</label><input id="m-st-cid" type="text" required placeholder="Ej. 123456" /></div>
           <div class="field"><label for="m-st-csec">Client Secret</label><input id="m-st-csec" type="password" required placeholder="Tu Client Secret" /></div>
         </div>
-        <button id="m-st-auth-link-btn" class="btn btn-secondary btn-sm" type="button">1. Abrir autorización Strava Pro ↗</button>
+        <button id="m-st-auth-link-btn" class="btn btn-secondary btn-sm" type="button">1. Abrir autorización Strava ↗</button>
         <div class="field">
           <label for="m-st-code">2. Pega la URL completa de vuelta (o solo el <code>code=...</code> / Refresh Token)</label>
           <input id="m-st-code" type="text" required placeholder="http://localhost/exchange_token?code=... o code" />
@@ -364,6 +428,7 @@ function openConnectStravaModal() {
             client_secret,
             code: val
           });
+      if (res.coach_state) persistCoachState(res.coach_state);
       closeModal();
       showToast(res.coach_summary || "Strava conectado y sincronizado.");
       await loadRunning();
@@ -375,91 +440,11 @@ function openConnectStravaModal() {
   });
 }
 
-function openConnectIntervalsModal() {
-  openModal(
-    "Conectar Intervals.icu (100% gratis)",
-    `
-    <div class="stack-form">
-      <div class="ai-reason-box">
-        Instala la app gratuita <strong>Intervals.icu Companion</strong> en tu iPhone para enviar tus carreras y salud de Apple Health automáticamente sin Atajos.
-      </div>
-      <form id="m-iv-cfg-form" class="stack-form">
-        <div class="field">
-          <label for="m-iv-key">API Key de Intervals.icu (Settings → Developer Settings)</label>
-          <input id="m-iv-key" type="password" required placeholder="Pega tu API Key" />
-        </div>
-        <div class="field">
-          <label for="m-iv-id">Athlete ID (opcional, por defecto 0)</label>
-          <input id="m-iv-id" type="text" value="0" placeholder="Ej. i12345 o 0" />
-        </div>
-        <button class="btn btn-primary btn-block" type="submit">Conectar y sincronizar</button>
-      </form>
-    </div>
-    `
-  );
-
-  document.getElementById("m-iv-cfg-form")?.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const btn = ev.target.querySelector("button[type='submit']");
-    btn.disabled = true;
-    btn.textContent = "Conectando...";
-    try {
-      const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
-        mode: "save_integration",
-        provider: "intervals",
-        config: {
-          api_key: document.getElementById("m-iv-key").value.trim(),
-          athlete_id: document.getElementById("m-iv-id").value.trim() || "0"
-        }
-      });
-      closeModal();
-      showToast(res.coach_summary || "Intervals.icu conectado y sincronizado.");
-      await loadRunning();
-    } catch (err) {
-      showToast(err.message);
-      btn.disabled = false;
-      btn.textContent = "Conectar y sincronizar";
-    }
-  });
-}
-
-function renderStravaStatusCard(connected, meta) {
-  const el = document.getElementById("strava-status-bar");
-  if (!el) return;
-  el.classList.remove("hidden");
-  if (connected) {
-    const label = meta?.summit ? "Strava Pro" : "Strava";
-    const who = meta?.athlete_name ? ` · ${meta.athlete_name}` : "";
-    const lastSync = meta?.last_sync_at ? ` · Sync ${formatDateTime(meta.last_sync_at)}` : "";
-    el.innerHTML = `
-      <div class="row-between">
-        <div style="min-width:0;">
-          <span class="badge badge-success">✓ ${escapeHtml(label)}</span>
-          <span class="item-meta" style="display:inline; margin-left:6px;">${escapeHtml(who + lastSync)}</span>
-        </div>
-        <button id="strava-reconfig-btn" class="ghost-pill-btn" type="button">Config</button>
-      </div>
-    `;
-    document.getElementById("strava-reconfig-btn")?.addEventListener("click", openConnectStravaModal);
-  } else {
-    el.innerHTML = `
-      <div class="row-between">
-        <div>
-          <strong class="item-title" style="font-size:14px;">Strava Pro sin vincular</strong>
-          <div class="item-meta" style="margin-top:2px;">Conecta tu API de Strava para importar carreras y zonas automáticamente.</div>
-        </div>
-        <button id="strava-connect-cta-btn" class="btn btn-primary btn-sm" type="button">Conectar</button>
-      </div>
-    `;
-    document.getElementById("strava-connect-cta-btn")?.addEventListener("click", openConnectStravaModal);
-  }
-}
-
 export async function syncStravaAction({ resyncRecent = false, silent = false } = {}) {
   const btn = document.getElementById("sync-strava-btn");
   if (btn && !silent) {
     btn.disabled = true;
-    btn.textContent = "↻ Sinc...";
+    btn.textContent = "↻ ...";
   }
   try {
     const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
@@ -467,10 +452,10 @@ export async function syncStravaAction({ resyncRecent = false, silent = false } 
       resync_recent: resyncRecent
     });
     state.lastStravaSyncAt = Date.now();
-    if (res.next_workout) {
-      state.currentNextWorkout = res.next_workout;
-      try { window.localStorage.setItem(STORAGE_KEYS.NEXT_WORKOUT, JSON.stringify(res.next_workout)); } catch {}
-      renderNextWorkoutGuideCard(res.next_workout);
+    if (res.coach_state) {
+      persistCoachState(res.coach_state);
+    } else if (res.next_workout) {
+      persistCoachState({ ...(state.coachState || {}), next_workout: res.next_workout, coach_summary: res.coach_summary });
     }
     if (!silent) showToast(res.coach_summary || "Strava sincronizado.");
     await loadRunning();
@@ -490,57 +475,33 @@ export async function syncStravaAction({ resyncRecent = false, silent = false } 
   }
 }
 
-export async function syncIntervalsAction() {
-  const btn = document.getElementById("sync-intervals-btn");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "⚡ ...";
-  }
-  try {
-    const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, { mode: "sync_intervals" });
-    if (res.next_workout) {
-      state.currentNextWorkout = res.next_workout;
-      renderNextWorkoutGuideCard(res.next_workout);
-    }
-    showToast(res.coach_summary || "Intervals.icu sincronizado.");
-    await loadRunning();
-  } catch {
-    openConnectIntervalsModal();
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "⚡ Intervals";
-    }
-  }
-}
-
 export async function loadRunning() {
   if (!supabaseClient) return;
   const raceMs = new Date("2026-12-31T17:30:00+01:00").getTime();
   const diffDays = Math.max(0, Math.ceil((raceMs - Date.now()) / (24 * 3600 * 1000)));
   const countdownEl = document.getElementById("race-countdown-label");
-  if (countdownEl) countdownEl.textContent = `2 días/sem (Martes y Domingo) · 4:30–4:32/km · Faltan ${diffDays} días`;
+  if (countdownEl) countdownEl.textContent = `Faltan ${diffDays} días`;
 
   const todayIso = getLocalYmd();
   let plans = [];
   let acts = [];
   let hm = null;
-  let totalCount = 9;
-  let completedCount = 0;
+  let coachState = state.coachState;
 
   try {
     const apiRes = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, { mode: "list_runs" });
     plans = apiRes.plans || [];
     acts = apiRes.activities || [];
     hm = apiRes.health || null;
-    totalCount = apiRes.all_plan_counts?.total || plans.length || 9;
-    completedCount = apiRes.all_plan_counts?.completed || 0;
+    if (apiRes.coach_state) {
+      coachState = apiRes.coach_state;
+      persistCoachState(coachState);
+    }
     state.stravaConnected = Boolean(apiRes.integrations?.strava_connected);
     state.stravaMeta = apiRes.integrations?.strava_meta || null;
-    renderStravaStatusCard(state.stravaConnected, state.stravaMeta);
+    renderStravaStatusPill(state.stravaConnected, state.stravaMeta);
   } catch {
-    const [allPlanRes, planRes, actRes, healthRes] = await Promise.all([
-      supabaseClient.from("training_plan").select("id, status"),
+    const [planRes, actRes, healthRes] = await Promise.all([
       supabaseClient
         .from("training_plan")
         .select("*")
@@ -550,32 +511,27 @@ export async function loadRunning() {
       supabaseClient.from("running_activities").select("*").order("activity_date", { ascending: false }).limit(25),
       supabaseClient.from("health_daily_metrics").select("*").order("metric_date", { ascending: false }).limit(1)
     ]);
-    const allPlan = allPlanRes.data || [];
-    totalCount = allPlan.length || 9;
-    completedCount = allPlan.filter((p) => p.status === "completed").length;
     plans = planRes.data || [];
     acts = actRes.data || [];
     hm = !healthRes.error && healthRes.data?.[0];
   }
 
-  const pct = Math.min(100, Math.round((completedCount / Math.max(1, totalCount)) * 100));
-  const bar = document.getElementById("race-progress-bar");
-  const txt = document.getElementById("race-progress-text");
-  if (bar) bar.style.width = `${pct}%`;
-  if (txt) txt.textContent = `${completedCount}/${totalCount} sesiones completadas (${pct}%)`;
+  const nextPendingPlan = plans.find((p) => p.status === "planned" || p.status === "adapted") || plans[0] || null;
+  renderNextWorkoutGuideCard(coachState, nextPendingPlan);
+  renderRunningTipsCard(coachState);
 
   const hmCard = document.getElementById("health-metrics-card");
   if (hmCard) {
     if (hm) {
       const pills = [];
-      if (hm.steps != null) pills.push(`<span class="metric-pill">👣 <strong>${Number(hm.steps).toLocaleString("es-ES")}</strong> pasos</span>`);
-      if (hm.sleep_hours != null) pills.push(`<span class="metric-pill">😴 <strong>${hm.sleep_hours} h</strong></span>`);
-      if (hm.resting_hr != null) pills.push(`<span class="metric-pill">❤️ <strong>${hm.resting_hr} ppm</strong></span>`);
-      if (hm.hrv_ms != null) pills.push(`<span class="metric-pill">⚡ VFC <strong>${hm.hrv_ms} ms</strong></span>`);
+      if (hm.sleep_hours != null) pills.push(`<span class="metric-pill">😴 <strong>${hm.sleep_hours}h</strong></span>`);
+      if (hm.resting_hr != null) pills.push(`<span class="metric-pill">❤️ <strong>${hm.resting_hr}</strong></span>`);
+      if (hm.hrv_ms != null) pills.push(`<span class="metric-pill">⚡ VFC <strong>${hm.hrv_ms}</strong></span>`);
+      if (hm.steps != null) pills.push(`<span class="metric-pill">👣 <strong>${Number(hm.steps).toLocaleString("es-ES")}</strong></span>`);
       if (hm.weight_kg != null) pills.push(`<span class="metric-pill">⚖️ <strong>${hm.weight_kg} kg</strong></span>`);
       hmCard.classList.toggle("hidden", pills.length === 0);
       hmCard.innerHTML = pills.length > 0
-        ? `<div class="item-top"><strong class="item-title">Salud · ${escapeHtml(formatDateOnly(hm.metric_date))}</strong><span class="badge badge-accent">${escapeHtml(hm.source || "Auto")}</span></div><div class="metrics-row">${pills.join("")}</div>`
+        ? `<div class="row-between" style="margin-bottom:6px;"><span class="micro-label">Salud · ${escapeHtml(formatDateOnly(hm.metric_date))}</span></div><div class="metrics-row" style="margin-top:0;">${pills.join("")}</div>`
         : "";
     } else {
       hmCard.classList.add("hidden");
@@ -589,35 +545,37 @@ export async function loadRunning() {
       planListEl.innerHTML = '<div class="empty-box">No hay sesiones pendientes en el plan.</div>';
     } else {
       const badges = { planned: "badge-accent", adapted: "badge-warning", completed: "badge-success", skipped: "badge-danger" };
-      const labels = { planned: "Planificado", adapted: "Adaptado IA", completed: "Hecho", skipped: "Saltado" };
+      const labels = { planned: "Base", adapted: "Adaptado IA", completed: "Hecho", skipped: "Saltado" };
       planListEl.innerHTML = plans
         .map((row, idx) => {
           const isOverdue = String(row.planned_date || "") < todayIso && (row.status === "planned" || row.status === "adapted");
           const badgeCls = isOverdue ? "badge-warning" : (badges[row.status] || "badge-accent");
           const badgeTxt = isOverdue ? "Pendiente" : (labels[row.status] || row.status);
           return `
-            <article class="item-card ${idx === 0 ? "is-highlight" : ""}">
+            <article class="item-card run-plan-card ${idx === 0 ? "is-highlight" : ""}">
               <div class="item-top">
-                <div>
-                  <h3 class="item-title">${escapeHtml(formatDateOnly(row.planned_date))} · ${escapeHtml(row.session_type)}</h3>
-                  <div class="item-meta">${escapeHtml(row.description)}</div>
+                <div style="min-width:0; flex:1;">
+                  <div class="run-plan-date">${escapeHtml(formatDateOnly(row.planned_date))} · <span class="badge ${badgeCls}" style="padding:1px 7px; font-size:10.5px;">${escapeHtml(badgeTxt)}</span></div>
+                  <h3 class="item-title" style="margin-top:3px;">${escapeHtml(row.session_type)}</h3>
                 </div>
-                <span class="badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+                <div class="run-plan-target">
+                  <strong>${row.target_distance_km ?? "—"} km</strong>
+                  <span>${escapeHtml(row.target_pace || "Libre")}</span>
+                </div>
               </div>
+              <div class="item-meta">${escapeHtml(row.description)}</div>
+              ${row.ai_adaptation_reason ? `<div class="ai-reason-box">${escapeHtml(row.ai_adaptation_reason)}</div>` : ""}
               <div class="metrics-row">
-                <span class="metric-pill"><strong>${row.target_distance_km ?? "—"} km</strong></span>
-                <span class="metric-pill">${escapeHtml(row.target_pace || "Libre")}</span>
                 ${
                   row.status === "completed" || row.status === "skipped"
                     ? `<button class="ghost-pill-btn" style="padding:4px 10px;" type="button" data-plan-status="planned" data-id="${escapeHtml(row.id)}">Deshacer</button>`
                     : `
-                      <button class="ghost-pill-btn" style="padding:4px 10px;" type="button" data-plan-status="completed" data-id="${escapeHtml(row.id)}">✓ Completado</button>
+                      <button class="ghost-pill-btn" style="padding:4px 10px;" type="button" data-plan-status="completed" data-id="${escapeHtml(row.id)}">✓ Hecho</button>
                       ${isOverdue ? `<button class="ghost-pill-btn" style="padding:4px 10px;" type="button" data-plan-move-today="${escapeHtml(row.id)}">Mover a hoy</button>` : ""}
                       <button class="ghost-pill-btn" style="padding:4px 10px;" type="button" data-plan-status="skipped" data-id="${escapeHtml(row.id)}">Saltar</button>
                     `
                 }
               </div>
-              ${row.ai_adaptation_reason ? `<div class="ai-reason-box">${escapeHtml(row.ai_adaptation_reason)}</div>` : ""}
             </article>
           `;
         })
@@ -626,33 +584,30 @@ export async function loadRunning() {
   }
 
   state.cachedRuns = acts;
-  renderRunningAnalytics(acts);
-
   const actsEl = document.getElementById("running-activities-list");
   if (actsEl) {
     if (acts.length === 0) {
-      actsEl.innerHTML = '<div class="empty-box">Sin carreras registradas. Pulsa <strong>↻ Strava</strong> o <strong>⚡ Intervals</strong> para importarlas.</div>';
+      actsEl.innerHTML = '<div class="empty-box">Sin carreras aún. Pulsa <strong>↻ Strava</strong> o sube una <strong>📷 Captura</strong> de Apple Fitness.</div>';
     } else {
       actsEl.innerHTML = acts
         .map((act) => {
-          const pills = [
-            `<span class="metric-pill">Ritmo <strong>${escapeHtml(formatPace(act.avg_pace_sec_km))}</strong></span>`,
-            `<span class="metric-pill">${escapeHtml(formatDuration(act.moving_time_sec))}</span>`
-          ];
-          if (act.avg_watts) pills.push(`<span class="metric-pill">⚡ <strong>${Math.round(act.avg_watts)} W</strong></span>`);
-          if (act.avg_cadence) pills.push(`<span class="metric-pill">👟 <strong>${Math.round(act.avg_cadence)} spm</strong></span>`);
-          if (act.avg_hr) pills.push(`<span class="metric-pill">❤️ <strong>${Math.round(act.avg_hr)}</strong></span>`);
-          if (act.elevation_gain) pills.push(`<span class="metric-pill">⛰️ <strong>${Math.round(act.elevation_gain)} m</strong></span>`);
+          const cadTxt = act.avg_cadence ? `${Math.round(act.avg_cadence)} ppm` : "—";
+          const hrTxt = act.avg_hr ? `${Math.round(act.avg_hr)} ppm` : "—";
           return `
-            <article class="item-card is-clickable" data-open-run="${escapeHtml(act.id)}">
+            <article class="item-card is-clickable run-act-card" data-open-run="${escapeHtml(act.id)}">
               <div class="item-top">
-                <div>
+                <div style="min-width:0; flex:1;">
                   <h3 class="item-title">${escapeHtml(act.name)}</h3>
                   <div class="item-meta">${escapeHtml(formatDateTime(act.activity_date))}</div>
                 </div>
-                <span class="badge badge-success">${Number(act.distance_km).toFixed(2)} km</span>
+                <span class="badge badge-neutral">${escapeHtml(formatDuration(act.moving_time_sec))}</span>
               </div>
-              <div class="metrics-row">${pills.join("")}</div>
+              <div class="run-kpis-4">
+                <div class="run-kpi-cell"><span>Dist.</span><strong>${Number(act.distance_km).toFixed(2)} km</strong></div>
+                <div class="run-kpi-cell"><span>Ritmo</span><strong>${escapeHtml(formatPace(act.avg_pace_sec_km))}</strong></div>
+                <div class="run-kpi-cell"><span>FC</span><strong>${escapeHtml(hrTxt)}</strong></div>
+                <div class="run-kpi-cell"><span>Cadencia</span><strong>${escapeHtml(cadTxt)}</strong></div>
+              </div>
             </article>
           `;
         })
@@ -663,32 +618,75 @@ export async function loadRunning() {
 
 export function initRunning() {
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEYS.NEXT_WORKOUT);
-    if (saved) {
-      state.currentNextWorkout = JSON.parse(saved);
-      renderNextWorkoutGuideCard(state.currentNextWorkout);
+    const savedCoach = window.localStorage.getItem(STORAGE_KEYS.COACH_STATE);
+    if (savedCoach) {
+      state.coachState = JSON.parse(savedCoach);
+      if (state.coachState?.next_workout) state.currentNextWorkout = state.coachState.next_workout;
+    } else {
+      const savedNext = window.localStorage.getItem(STORAGE_KEYS.NEXT_WORKOUT);
+      if (savedNext) state.currentNextWorkout = JSON.parse(savedNext);
     }
   } catch {
+    state.coachState = null;
     state.currentNextWorkout = null;
   }
 
+  renderNextWorkoutGuideCard(state.coachState, null);
+  renderRunningTipsCard(state.coachState);
+
+  document.getElementById("strava-status-pill")?.addEventListener("click", openConnectStravaModal);
   document.getElementById("sync-strava-btn")?.addEventListener("click", () => syncStravaAction({ resyncRecent: true }));
   document.getElementById("drawer-sync-strava-btn")?.addEventListener("click", () => {
     closeDrawer();
     syncStravaAction({ resyncRecent: true });
   });
-  document.getElementById("sync-intervals-btn")?.addEventListener("click", syncIntervalsAction);
+
+  const screenshotBtn = document.getElementById("import-fitness-btn");
+  const screenshotInput = document.getElementById("fitness-screenshot-input");
+  screenshotBtn?.addEventListener("click", () => screenshotInput?.click());
+  screenshotInput?.addEventListener("change", async () => {
+    const file = screenshotInput.files?.[0];
+    if (!file) return;
+    if (screenshotBtn) {
+      screenshotBtn.disabled = true;
+      screenshotBtn.textContent = "📷 Leyendo...";
+    }
+    try {
+      const compressed = await compressImageFileToJpegBase64(file, 1400);
+      const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
+        mode: "import_screenshot",
+        imageBase64: compressed.base64,
+        imageMimeType: compressed.mimeType
+      });
+      if (res.coach_state) persistCoachState(res.coach_state);
+      const cadNote = res.activity?.avg_cadence ? ` (${Math.round(res.activity.avg_cadence)} ppm)` : "";
+      showToast(
+        res.merged_existing
+          ? `Carrera actualizada con datos de Apple Fitness${cadNote}.`
+          : res.coach_summary || `Captura importada${cadNote}.`
+      );
+      await loadRunning();
+    } catch (err) {
+      showToast(err.message || "No se pudo leer la captura de Apple Fitness.");
+    } finally {
+      if (screenshotInput) screenshotInput.value = "";
+      if (screenshotBtn) {
+        screenshotBtn.disabled = false;
+        screenshotBtn.textContent = "📷 Captura";
+      }
+    }
+  });
 
   document.getElementById("adapt-plan-btn")?.addEventListener("click", () => {
     openModal(
-      "Adaptar plan con Coach IA",
+      "Coach IA · Adaptar entreno",
       `
       <form id="m-adapt-form" class="stack-form">
         <div class="field">
-          <label for="m-adapt-notes">¿Alguna molestia, partido de pádel o semana de 1 día?</label>
-          <textarea id="m-adapt-notes" rows="3" placeholder="Ej. Ayer jugué pádel, esta semana voy algo cargado..."></textarea>
+          <label for="m-adapt-notes">¿Cómo estás hoy? (molestias, pádel, cansancio o días libres)</label>
+          <textarea id="m-adapt-notes" rows="3" placeholder="Ej. Ayer jugué pádel, dormí poco, tengo piernas cargadas..."></textarea>
         </div>
-        <button class="btn btn-primary btn-block" type="submit">Calcular próximo entreno</button>
+        <button class="btn btn-primary btn-block" type="submit">Calcular entreno y consejos</button>
       </form>
       `
     );
@@ -696,24 +694,22 @@ export function initRunning() {
       ev.preventDefault();
       const btn = ev.target.querySelector("button[type='submit']");
       btn.disabled = true;
-      btn.textContent = "Analizando...";
+      btn.textContent = "Analizando tus datos...";
       try {
         const res = await callEdgeFunction(CONFIG.APPLE_HEALTH_FUNCTION, {
           mode: "adapt_only",
           user_context: document.getElementById("m-adapt-notes").value.trim()
         });
-        if (res.next_workout) {
-          state.currentNextWorkout = res.next_workout;
-          try { window.localStorage.setItem(STORAGE_KEYS.NEXT_WORKOUT, JSON.stringify(res.next_workout)); } catch {}
-          renderNextWorkoutGuideCard(res.next_workout);
-        }
+        persistCoachState(res);
+        renderNextWorkoutGuideCard(res);
+        renderRunningTipsCard(res);
         closeModal();
-        showToast(res.coach_summary || "Plan adaptado.");
+        showToast(res.coach_summary || "Entreno adaptado.");
         await loadRunning();
       } catch (err) {
         showToast(err.message);
         btn.disabled = false;
-        btn.textContent = "Calcular próximo entreno";
+        btn.textContent = "Calcular entreno y consejos";
       }
     });
   });

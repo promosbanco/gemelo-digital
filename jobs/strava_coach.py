@@ -24,9 +24,54 @@ RUN_TYPES = {"Run", "TrailRun", "VirtualRun"}
 COACH_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
+        "readiness_level": {"type": "STRING", "enum": ["optimo", "precaucion", "fatiga"]},
+        "readiness_label": {"type": "STRING", "description": "Etiqueta corta de 2-4 palabras."},
         "coach_summary": {
             "type": "STRING",
-            "description": "Resumen breve en español (máximo 220 caracteres) para enviar en notificación Push.",
+            "description": "Resumen ultra corto en español (máximo 90 caracteres) para notificación Push sin paja.",
+        },
+        "coach_diagnosis": {
+            "type": "STRING",
+            "description": "Diagnóstico claro de 2 frases en español explicando estado y motivo de adaptación.",
+        },
+        "next_workout": {
+            "type": "OBJECT",
+            "properties": {
+                "planned_date": {"type": "STRING"},
+                "session_type": {"type": "STRING"},
+                "warmup": {"type": "STRING"},
+                "main_block": {"type": "STRING"},
+                "cooldown": {"type": "STRING"},
+                "target_distance_km": {"type": "NUMBER"},
+                "target_pace": {"type": "STRING"},
+                "target_hr_zone": {"type": "STRING"},
+                "target_cadence": {"type": "STRING"},
+                "key_focus": {"type": "STRING"},
+                "adaptation_reason": {"type": "STRING"},
+            },
+            "required": [
+                "planned_date",
+                "session_type",
+                "warmup",
+                "main_block",
+                "cooldown",
+                "target_distance_km",
+                "target_pace",
+                "key_focus",
+                "adaptation_reason",
+            ],
+        },
+        "tips": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "icon": {"type": "STRING"},
+                    "title": {"type": "STRING"},
+                    "text": {"type": "STRING"},
+                },
+                "required": ["icon", "title", "text"],
+            },
         },
         "adjustments": {
             "type": "ARRAY",
@@ -36,6 +81,7 @@ COACH_RESPONSE_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "plan_id": {"type": "STRING", "description": "UUID de la sesión en training_plan."},
                     "should_adapt": {"type": "BOOLEAN"},
+                    "new_planned_date": {"type": "STRING"},
                     "new_session_type": {"type": "STRING"},
                     "new_description": {"type": "STRING"},
                     "new_target_distance_km": {"type": "NUMBER"},
@@ -49,7 +95,7 @@ COACH_RESPONSE_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["coach_summary", "adjustments"],
+    "required": ["readiness_level", "readiness_label", "coach_summary", "coach_diagnosis", "next_workout", "tips", "adjustments"],
 }
 
 
@@ -386,6 +432,12 @@ def sync_new_runs(
             for sp in raw_splits
         ] or None
 
+        resolved_cadence = normalize_strava_cadence(src.get("average_cadence"))
+        if not resolved_cadence and isinstance(streams_json, dict):
+            cad_vals = [c for c in (streams_json.get("cadence") or []) if isinstance(c, (int, float)) and c > 100]
+            if cad_vals:
+                resolved_cadence = round(sum(cad_vals) / len(cad_vals))
+
         record: dict[str, Any] = {
             "external_id": f"strava_{strava_id}",
             "strava_id": strava_id,
@@ -401,7 +453,7 @@ def sync_new_runs(
             "avg_watts": round(src["average_watts"]) if src.get("average_watts") else None,
             "weighted_avg_watts": round(src["weighted_average_watts"]) if src.get("weighted_average_watts") else None,
             "max_watts": round(src["max_watts"]) if src.get("max_watts") else None,
-            "avg_cadence": normalize_strava_cadence(src.get("average_cadence")),
+            "avg_cadence": resolved_cadence,
             "elev_high": round(src["elev_high"]) if src.get("elev_high") is not None else None,
             "elev_low": round(src["elev_low"]) if src.get("elev_low") is not None else None,
             "calories": round(src["calories"]) if src.get("calories") else None,
@@ -426,110 +478,35 @@ def sync_new_runs(
     return inserted_runs
 
 
-def sync_intervals_optional(client: httpx.Client) -> int:
-    api_key = get_env_optional("INTERVALS_API_KEY")
-    athlete_id = get_env_optional("INTERVALS_ATHLETE_ID") or "0"
-    if not api_key:
-        return 0
-    supabase = get_supabase()
-    newest = date.today().isoformat()
-    oldest = (date.today() - timedelta(days=21)).isoformat()
-    imported = 0
-
-    try:
-        act_resp = http_request_with_retry(
-            client,
-            "GET",
-            f"https://intervals.icu/api/v1/athlete/{athlete_id}/activities",
-            auth=("API_KEY", api_key),
-            params={"oldest": oldest, "newest": newest},
-            retries=2,
-        )
-        if act_resp.status_code == 200:
-            for a in act_resp.json() or []:
-                if "run" not in str(a.get("type") or "").lower():
-                    continue
-                dist_km = round(float(a.get("distance") or 0) / 1000.0, 3)
-                moving_sec = int(a.get("moving_time") or a.get("elapsed_time") or 0)
-                if dist_km <= 0.1 or moving_sec <= 30:
-                    continue
-                rec = {
-                    "external_id": f"intervals_{a['id']}",
-                    "source": "intervals",
-                    "name": str(a.get("name") or "Carrera Intervals.icu"),
-                    "activity_date": a.get("start_date_local") or a.get("start_date") or datetime.now(timezone.utc).isoformat(),
-                    "distance_km": dist_km,
-                    "moving_time_sec": moving_sec,
-                    "avg_pace_sec_km": round(moving_sec / dist_km, 2),
-                    "avg_hr": a.get("average_heartrate"),
-                    "max_hr": a.get("max_heartrate"),
-                    "elevation_gain": a.get("total_elevation_gain"),
-                    "avg_watts": a.get("icu_average_watts") or a.get("average_watts"),
-                    "weighted_avg_watts": a.get("icu_weighted_avg_watts"),
-                    "avg_cadence": normalize_strava_cadence(a.get("average_cadence")),
-                    "avg_stride_length_m": a.get("average_stride"),
-                    "ground_contact_time_ms": a.get("icu_ground_contact_time"),
-                    "vertical_oscillation_cm": a.get("icu_vertical_oscillation"),
-                    "calories": a.get("calories"),
-                    "suffer_score": a.get("icu_training_load"),
-                }
-                supabase.table("running_activities").upsert(rec, on_conflict="external_id").execute()
-                imported += 1
-    except Exception as exc:
-        logger.warning("Intervals.icu activities error: %s", exc)
-
-    try:
-        well_resp = http_request_with_retry(
-            client,
-            "GET",
-            f"https://intervals.icu/api/v1/athlete/{athlete_id}/wellness",
-            auth=("API_KEY", api_key),
-            params={"oldest": oldest, "newest": newest},
-            retries=2,
-        )
-        if well_resp.status_code == 200:
-            for w in (well_resp.json() or [])[-14:]:
-                m_date = str(w.get("id") or "")[:10]
-                if not m_date:
-                    continue
-                sleep_h = round(float(w["sleepSecs"]) / 3600.0, 2) if w.get("sleepSecs") else None
-                supabase.table("health_daily_metrics").upsert(
-                    {
-                        "metric_date": m_date,
-                        "steps": w.get("steps"),
-                        "sleep_hours": sleep_h,
-                        "resting_hr": w.get("restingHR"),
-                        "hrv_ms": w.get("hrv"),
-                        "weight_kg": w.get("weight"),
-                        "source": "intervals_icu",
-                    },
-                    on_conflict="metric_date",
-                ).execute()
-    except Exception as exc:
-        logger.warning("Intervals.icu wellness error: %s", exc)
-
-    return imported
-
-
 def ask_gemini_to_adapt_plan(
     client: httpx.Client,
     recent_activities: list[dict[str, Any]],
     upcoming_plan: list[dict[str, Any]],
+    *,
+    health_metrics: list[dict[str, Any]] | None = None,
+    upcoming_agenda: list[dict[str, Any]] | None = None,
+    pending_notes: list[dict[str, Any]] | None = None,
+    twin_memory: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    days_to_race = max(0, (date(2026, 12, 31) - date.today()).days)
     system_prompt = (
-        "Eres el entrenador personal de running de Miguel. "
-        "Conoces su objetivo: San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km), "
-        "su estructura fija de 2 días/semana (Martes calidad + Domingo tirada larga), sus zonas (Z2 5:30-5:50, Z3 4:55-5:10, Z4 4:38-4:45, 10K 4:30-4:36) "
-        "y su regla de pádel y semáforo de molestias. "
-        "Analiza las carreras de las últimas 4 semanas junto con las próximas sesiones del plan. "
-        "Si conviene ajustar alguna sesión futura, marca should_adapt=true y explica claro en español el porqué. "
-        "No inventes plan_id: usa exclusivamente los UUID proporcionados."
+        "Eres el mejor entrenador de running de élite del mundo, especialista en 10K y fisiología aplicada. "
+        "Tu atleta es Miguel, objetivo San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km). "
+        "IMPORTANTE: 'upcoming_training_plan' es SOLO la base inicial; adáptalo libremente (sesiones, ritmos, volumen e incluso fecha new_planned_date) "
+        "según carreras recientes (ritmo, FC, potencia, cadencia, splits, RPE), sueño/HRV/pasos, agenda (pádel, viajes) y memoria personal. "
+        "Devuelve readiness_level, readiness_label, coach_summary (<=90 chars), coach_diagnosis (2 frases llanas), "
+        "next_workout claro, tips (3-4 consejos cortos accionables) y adjustments usando exclusivamente los UUID de plan_id proporcionados."
     )
 
     user_context = {
         "today": date.today().isoformat(),
+        "days_to_race": days_to_race,
         "athlete_profile": MIGUEL_RUNNING_PROFILE,
-        "recent_4_weeks_activities": recent_activities,
+        "recent_45d_activities": recent_activities,
+        "recent_14d_health": health_metrics or [],
+        "upcoming_14d_agenda": upcoming_agenda or [],
+        "pending_notes": pending_notes or [],
+        "twin_memory": twin_memory or [],
         "upcoming_training_plan": upcoming_plan,
     }
 
@@ -538,7 +515,9 @@ def ask_gemini_to_adapt_plan(
         system_prompt=system_prompt,
         user_payload=json.dumps(user_context, ensure_ascii=False),
         response_schema=COACH_RESPONSE_SCHEMA,
-        temperature=0.2,
+        temperature=0.25,
+        max_output_tokens=6144,
+        prefer_pro=True,
     )
 
 
@@ -546,7 +525,7 @@ def run_strava_coach(force_adapt: bool = False) -> int:
     supabase = get_supabase()
     strava_cfg = load_strava_config(supabase)
 
-    with httpx.Client(timeout=httpx.Timeout(25.0, connect=10.0)) as client:
+    with httpx.Client(timeout=httpx.Timeout(35.0, connect=10.0)) as client:
         new_runs: list[dict[str, Any]] = []
         if strava_cfg.get("client_id") and strava_cfg.get("client_secret") and strava_cfg.get("refresh_token"):
             access_token = refresh_strava_access_token(client, supabase, strava_cfg)
@@ -559,18 +538,17 @@ def run_strava_coach(force_adapt: bool = False) -> int:
                 "Conecta Strava desde la PWA -> Running -> Conectar Strava."
             )
 
-        intervals_count = sync_intervals_optional(client)
-        logger.info("Nuevas carreras guardadas en Supabase: %d (Intervals.icu: %d)", len(new_runs), intervals_count)
+        logger.info("Nuevas carreras guardadas en Supabase: %d", len(new_runs))
 
         if not new_runs and not force_adapt:
             logger.info("No hay carreras nuevas desde la última ejecución. Sin cambios.")
             return 0
 
-        four_weeks_ago = (datetime.now(timezone.utc) - timedelta(days=28)).isoformat()
+        forty_five_days_ago = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
         recent_res = (
             supabase.table("running_activities")
-            .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, elev_high, calories, suffer_score, splits_json, hr_zones_json, rpe_notes")
-            .gte("activity_date", four_weeks_ago)
+            .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, avg_stride_length_m, ground_contact_time_ms, vertical_oscillation_cm, elev_high, calories, suffer_score, splits_json, hr_zones_json, rpe_notes")
+            .gte("activity_date", forty_five_days_ago)
             .order("activity_date", desc=True)
             .execute()
         )
@@ -580,10 +558,10 @@ def run_strava_coach(force_adapt: bool = False) -> int:
         plan_res = (
             supabase.table("training_plan")
             .select("id, planned_date, session_type, description, target_distance_km, target_pace, status")
-            .gte("planned_date", today_str)
+            .or_(f"planned_date.gte.{today_str},status.in.(planned,adapted)")
             .in_("status", ["planned", "adapted"])
             .order("planned_date", desc=False)
-            .limit(7)
+            .limit(12)
             .execute()
         )
         upcoming_plan = plan_res.data or []
@@ -592,14 +570,61 @@ def run_strava_coach(force_adapt: bool = False) -> int:
             if new_runs:
                 last_run = new_runs[0]
                 send_push_notification(
-                    title="🏃 Carrera sincronizada de Strava",
-                    body=f"{last_run['name']}: {float(last_run['distance_km']):.2f} km registrados.",
+                    title="🏃 Carrera guardada",
+                    body=f"{last_run['name']}: {float(last_run['distance_km']):.2f} km",
                     url="./?tab=running",
                     tag="strava-sync",
                 )
             return 0
 
-        advice = ask_gemini_to_adapt_plan(client, recent_activities, upcoming_plan)
+        health_metrics = (
+            supabase.table("health_daily_metrics")
+            .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg")
+            .order("metric_date", desc=True)
+            .limit(14)
+            .execute()
+            .data
+            or []
+        )
+        in_14d = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
+        upcoming_agenda = (
+            supabase.table("agenda_events")
+            .select("title, event_date, notes")
+            .gte("event_date", datetime.now(timezone.utc).isoformat())
+            .lte("event_date", in_14d)
+            .order("event_date", desc=False)
+            .limit(15)
+            .execute()
+            .data
+            or []
+        )
+        pending_notes = (
+            supabase.table("inbox_notes")
+            .select("content, category, due_date")
+            .eq("done", False)
+            .limit(15)
+            .execute()
+            .data
+            or []
+        )
+        twin_memory = (
+            supabase.table("twin_memory")
+            .select("topic, content, category")
+            .limit(25)
+            .execute()
+            .data
+            or []
+        )
+
+        advice = ask_gemini_to_adapt_plan(
+            client,
+            recent_activities,
+            upcoming_plan,
+            health_metrics=health_metrics,
+            upcoming_agenda=upcoming_agenda,
+            pending_notes=pending_notes,
+            twin_memory=twin_memory,
+        )
         valid_ids = {row["id"] for row in upcoming_plan}
         adapted_count = 0
 
@@ -612,6 +637,8 @@ def run_strava_coach(force_adapt: bool = False) -> int:
                 "status": "adapted",
                 "ai_adaptation_reason": adj.get("ai_adaptation_reason"),
             }
+            if adj.get("new_planned_date"):
+                update_fields["planned_date"] = str(adj["new_planned_date"])[:10]
             if adj.get("new_session_type"):
                 update_fields["session_type"] = adj["new_session_type"]
             if adj.get("new_description"):
@@ -624,11 +651,33 @@ def run_strava_coach(force_adapt: bool = False) -> int:
             supabase.table("training_plan").update(update_fields).eq("id", plan_id).execute()
             adapted_count += 1
 
-        summary = advice.get("coach_summary") or (
-            f"Entreno analizado: {adapted_count} sesiones adaptadas en tu plan."
-        )
+        try:
+            days_to_race = max(0, (date(2026, 12, 31) - date.today()).days)
+            nw = advice.get("next_workout") or {}
+            if isinstance(nw, dict):
+                nw["days_to_race"] = days_to_race
+            coach_state = {
+                "readiness_level": advice.get("readiness_level", "optimo"),
+                "readiness_label": advice.get("readiness_label", "Listo"),
+                "coach_summary": advice.get("coach_summary", ""),
+                "coach_diagnosis": advice.get("coach_diagnosis", ""),
+                "adapted_count": adapted_count,
+                "days_to_race": days_to_race,
+                "next_workout": nw,
+                "tips": (advice.get("tips") or [])[:4],
+                "analyzed_at": datetime.now(timezone.utc).isoformat(),
+                "model_used": "gemini-4-hydrogen",
+            }
+            supabase.table("app_integrations").upsert(
+                {"provider": "running_coach_state", "config": coach_state},
+                on_conflict="provider",
+            ).execute()
+        except Exception as exc:
+            logger.debug("No se pudo guardar running_coach_state: %s", exc)
+
+        summary = str(advice.get("coach_summary") or f"{adapted_count} sesiones adaptadas.")[:95]
         send_push_notification(
-            title="🏃 Entrenador IA: Plan actualizado",
+            title="🏃 Entreno actualizado" if adapted_count > 0 else "🏃 Entreno analizado",
             body=summary,
             url="./?tab=running",
             tag="strava-coach",

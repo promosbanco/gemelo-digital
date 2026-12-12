@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v4.2";
+const EDGE_VERSION = "v5.0";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -8,18 +8,19 @@ const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
-const GEMINI_MODELS = [
+const GEMINI_PRO_MODELS = [
+  "gemini-4-hydrogen",
   "gemini-3-flash-preview",
-  "gemini-flash-lite-latest",
-  "gemini-3.5-flash-lite",
-  "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-flash-latest",
 ];
 
+const GEMINI_MODELS = GEMINI_PRO_MODELS;
+
 const GEMINI_FAST_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-flash-lite-latest",
-  "gemini-3.1-flash-lite",
   "gemini-3-flash-preview",
+  "gemini-4-hydrogen",
+  "gemini-flash-latest",
 ];
 
 const MIGUEL_SAN_SILVESTRE_PROFILE = {
@@ -215,13 +216,26 @@ function extractGeminiJsonText(payload: Record<string, unknown>): string {
 const COACH_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
+    readiness_level: {
+      type: "STRING",
+      enum: ["optimo", "precaucion", "fatiga"],
+      description: "Estado fisiológico actual de Miguel según carga, FC, sueño, HRV, cadencia y agenda.",
+    },
+    readiness_label: {
+      type: "STRING",
+      description: "Etiqueta muy corta (2-4 palabras, ej. 'Listo para calidad', 'Carga moderada', 'Prioriza recuperar').",
+    },
     coach_summary: {
       type: "STRING",
-      description: "Resumen breve y directo en español (máximo 210 caracteres) del ajuste y pautas para el siguiente entreno.",
+      description: "Resumen ultra corto en español (máximo 90 caracteres) para toast o push.",
+    },
+    coach_diagnosis: {
+      type: "STRING",
+      description: "Diagnóstico claro de 2 frases en lenguaje llano explicando cómo llega hoy Miguel y por qué se adapta así el entreno.",
     },
     next_workout: {
       type: "OBJECT",
-      description: "Pautas detalladas y concisas para el próximo entrenamiento de Miguel.",
+      description: "Pautas concretas y muy fáciles de leer para el próximo entrenamiento de Miguel.",
       properties: {
         planned_date: { type: "STRING" },
         session_type: { type: "STRING" },
@@ -230,12 +244,10 @@ const COACH_RESPONSE_SCHEMA = {
         cooldown: { type: "STRING" },
         target_distance_km: { type: "NUMBER" },
         target_pace: { type: "STRING" },
+        target_hr_zone: { type: "STRING" },
+        target_cadence: { type: "STRING" },
         key_focus: { type: "STRING" },
         adaptation_reason: { type: "STRING" },
-        race_readiness_note: {
-          type: "STRING",
-          description: "1 línea concisa estimando cómo llega Miguel al objetivo Sub 45 según sus últimas carreras y los días que quedan al 31 dic.",
-        },
         days_to_race: { type: "NUMBER" },
       },
       required: [
@@ -248,8 +260,20 @@ const COACH_RESPONSE_SCHEMA = {
         "target_pace",
         "key_focus",
         "adaptation_reason",
-        "race_readiness_note",
       ],
+    },
+    tips: {
+      type: "ARRAY",
+      description: "3 a 4 consejos cortos y accionables (máx 15 palabras cada texto) basados en los datos reales de Miguel.",
+      items: {
+        type: "OBJECT",
+        properties: {
+          icon: { type: "STRING", description: "1 emoji representativo." },
+          title: { type: "STRING", description: "Título corto (2-4 palabras)." },
+          text: { type: "STRING", description: "Consejo práctico en 1 frase corta." },
+        },
+        required: ["icon", "title", "text"],
+      },
     },
     adjustments: {
       type: "ARRAY",
@@ -258,6 +282,7 @@ const COACH_RESPONSE_SCHEMA = {
         properties: {
           plan_id: { type: "STRING" },
           should_adapt: { type: "BOOLEAN" },
+          new_planned_date: { type: "STRING", description: "Opcional YYYY-MM-DD si conviene mover el día por agenda/fatiga." },
           new_session_type: { type: "STRING" },
           new_description: { type: "STRING" },
           new_target_distance_km: { type: "NUMBER" },
@@ -268,117 +293,232 @@ const COACH_RESPONSE_SCHEMA = {
       },
     },
   },
-  required: ["coach_summary", "next_workout", "adjustments"],
+  required: ["readiness_level", "readiness_label", "coach_summary", "coach_diagnosis", "next_workout", "tips", "adjustments"],
 };
+
+function computeRunningKpis(
+  activities: Array<Record<string, unknown>>,
+  allPlans: Array<Record<string, unknown>>,
+  healthMetrics: Array<Record<string, unknown>>,
+): Record<string, unknown> {
+  const nowMs = Date.now();
+  const dayMs = 24 * 3600 * 1000;
+  let km7d = 0;
+  let kmPrev7d = 0;
+  let km28d = 0;
+  const cadences: number[] = [];
+  const effFactors: number[] = [];
+  const driftSamples: number[] = [];
+
+  for (const a of activities) {
+    const dtMs = Date.parse(String(a.activity_date || ""));
+    const dist = Number(a.distance_km) || 0;
+    if (Number.isFinite(dtMs)) {
+      const ageDays = (nowMs - dtMs) / dayMs;
+      if (ageDays <= 7) km7d += dist;
+      else if (ageDays <= 14) kmPrev7d += dist;
+      if (ageDays <= 28) km28d += dist;
+    }
+    const cad = Number(a.avg_cadence);
+    if (Number.isFinite(cad) && cad > 100) cadences.push(cad);
+
+    const paceSec = Number(a.avg_pace_sec_km);
+    const hr = Number(a.avg_hr);
+    const watts = Number(a.avg_watts);
+    if (watts > 0 && hr > 60) {
+      effFactors.push(Number((watts / hr).toFixed(2)));
+    } else if (paceSec > 0 && hr > 60) {
+      const mPerMin = 1000 / (paceSec / 60);
+      effFactors.push(Number((mPerMin / hr).toFixed(2)));
+    }
+
+    const splits = Array.isArray(a.splits_json) ? (a.splits_json as Array<Record<string, unknown>>) : [];
+    if (splits.length >= 4) {
+      const half = Math.floor(splits.length / 2);
+      const calcRatio = (arr: Array<Record<string, unknown>>) => {
+        const valid = arr.filter((s) => Number(s.pace_sec_km) > 0 && Number(s.avg_hr) > 60);
+        if (valid.length === 0) return null;
+        const avgRatio = valid.reduce((acc, s) => {
+          const speed = 1000 / Number(s.pace_sec_km);
+          return acc + speed / Number(s.avg_hr);
+        }, 0) / valid.length;
+        return avgRatio;
+      };
+      const r1 = calcRatio(splits.slice(0, half));
+      const r2 = calcRatio(splits.slice(half));
+      if (r1 && r2 && r1 > 0) {
+        const driftPct = Number((((r1 - r2) / r1) * 100).toFixed(1));
+        driftSamples.push(driftPct);
+      }
+    }
+  }
+
+  const avgWeekly28d = km28d / 4;
+  const acwr = avgWeekly28d > 0.5 ? Number((km7d / avgWeekly28d).toFixed(2)) : null;
+
+  let proj10kSec: number | null = null;
+  for (const a of activities.slice(0, 8)) {
+    const d = Number(a.distance_km);
+    const t = Number(a.moving_time_sec);
+    if (d >= 3 && t > 0) {
+      const p = t * Math.pow(10 / d, 1.06);
+      if (proj10kSec === null || p < proj10kSec) proj10kSec = Math.round(p);
+    }
+  }
+
+  const avgSleep = (() => {
+    const s = healthMetrics.map((m) => Number(m.sleep_hours)).filter((n) => Number.isFinite(n) && n > 0);
+    return s.length ? Number((s.reduce((a, b) => a + b, 0) / s.length).toFixed(1)) : null;
+  })();
+  const avgHrv = (() => {
+    const s = healthMetrics.map((m) => Number(m.hrv_ms)).filter((n) => Number.isFinite(n) && n > 0);
+    return s.length ? Math.round(s.reduce((a, b) => a + b, 0) / s.length) : null;
+  })();
+  const avgRhr = (() => {
+    const s = healthMetrics.map((m) => Number(m.resting_hr)).filter((n) => Number.isFinite(n) && n > 0);
+    return s.length ? Math.round(s.reduce((a, b) => a + b, 0) / s.length) : null;
+  })();
+
+  return {
+    km_last_7d: Number(km7d.toFixed(1)),
+    km_prev_7d: Number(kmPrev7d.toFixed(1)),
+    avg_weekly_km_28d: Number(avgWeekly28d.toFixed(1)),
+    acwr_load_ratio: acwr,
+    avg_cadence_spm: cadences.length ? Math.round(cadences.reduce((a, b) => a + b, 0) / cadences.length) : null,
+    latest_cadence_spm: cadences.length ? cadences[0] : null,
+    recent_efficiency_factor: effFactors.length ? effFactors[0] : null,
+    recent_cardiac_drift_pct: driftSamples.length ? driftSamples[0] : null,
+    projected_10k_time: proj10kSec ? `${Math.floor(proj10kSec / 60)}:${String(proj10kSec % 60).padStart(2, "0")}` : null,
+    plan_completed_count: allPlans.filter((p) => p.status === "completed").length,
+    plan_skipped_count: allPlans.filter((p) => p.status === "skipped").length,
+    avg_sleep_hours_14d: avgSleep,
+    avg_hrv_ms_14d: avgHrv,
+    avg_resting_hr_14d: avgRhr,
+  };
+}
 
 async function adaptTrainingPlanWithGemini(
   supabase: SupabaseClient,
   geminiApiKey: string,
   userContextNotes = "",
-): Promise<{
-  coach_summary: string;
-  adapted_count: number;
-  days_to_race: number;
-  next_workout: Record<string, unknown> | null;
-  model_used?: string;
-}> {
-  const fourWeeksAgo = new Date(Date.now() - 28 * 24 * 3600 * 1000).toISOString();
+): Promise<Record<string, unknown>> {
+  const fortyFiveDaysAgo = new Date(Date.now() - 45 * 24 * 3600 * 1000).toISOString();
   const { todayStr, daysToRace } = getMadridTodayAndDaysToRace();
+  const in14DaysIso = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
 
-  const [actRes, planRes, healthRes] = await Promise.all([
+  const [actRes, allPlanRes, healthRes, agendaRes, notesRes, memRes] = await Promise.all([
     supabase
       .from("running_activities")
-      .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, elev_high, calories, suffer_score, splits_json, hr_zones_json, rpe_notes, source")
-      .gte("activity_date", fourWeeksAgo)
+      .select("name, activity_date, distance_km, moving_time_sec, avg_pace_sec_km, avg_hr, max_hr, elevation_gain, avg_watts, weighted_avg_watts, avg_cadence, avg_stride_length_m, ground_contact_time_ms, vertical_oscillation_cm, elev_high, calories, suffer_score, splits_json, hr_zones_json, rpe_notes, source")
+      .gte("activity_date", fortyFiveDaysAgo)
       .order("activity_date", { ascending: false })
-      .limit(20),
+      .limit(24),
     supabase
       .from("training_plan")
-      .select("id, planned_date, session_type, description, target_distance_km, target_pace, status")
-      .or(`planned_date.gte.${todayStr},status.in.(planned,adapted)`)
-      .in("status", ["planned", "adapted"])
+      .select("id, planned_date, session_type, description, target_distance_km, target_pace, status, ai_adaptation_reason")
       .order("planned_date", { ascending: true })
-      .limit(12),
+      .limit(40),
     supabase
       .from("health_daily_metrics")
       .select("metric_date, steps, sleep_hours, resting_hr, hrv_ms, weight_kg, active_kcal")
       .order("metric_date", { ascending: false })
-      .limit(7),
+      .limit(14),
+    supabase
+      .from("agenda_events")
+      .select("title, event_date, notes")
+      .gte("event_date", new Date().toISOString())
+      .lte("event_date", in14DaysIso)
+      .order("event_date", { ascending: true })
+      .limit(20),
+    supabase
+      .from("inbox_notes")
+      .select("content, category, due_date, priority")
+      .eq("done", false)
+      .order("created_at", { ascending: false })
+      .limit(20),
+    supabase
+      .from("twin_memory")
+      .select("topic, content, category")
+      .order("pinned", { ascending: false })
+      .limit(30),
   ]);
 
   if (actRes.error) throw actRes.error;
-  if (planRes.error) throw planRes.error;
+  if (allPlanRes.error) throw allPlanRes.error;
 
   const recentHealthMetrics = healthRes.error ? [] : (healthRes.data ?? []);
+  const allPlans = (allPlanRes.data ?? []) as Array<Record<string, unknown>>;
+  const upcomingPlan = allPlans.filter((p) => p.status === "planned" || p.status === "adapted");
 
   const recentActivities = (actRes.data ?? []).map((a) => ({
     ...a,
     pace_formatted: formatPace(a.avg_pace_sec_km),
     duration_min: a.moving_time_sec ? Math.round(Number(a.moving_time_sec) / 60) : null,
   }));
-  const upcomingPlan = planRes.data ?? [];
 
   if (upcomingPlan.length === 0) {
     return {
-      coach_summary: "No hay sesiones futuras activas en el plan para adaptar.",
+      readiness_level: "optimo",
+      readiness_label: "Sin sesiones futuras",
+      coach_summary: "No hay sesiones pendientes en el plan.",
+      coach_diagnosis: "No quedan sesiones futuras activas en el plan.",
       adapted_count: 0,
       days_to_race: daysToRace,
       next_workout: null,
+      tips: [],
     };
   }
 
+  const computedKpis = computeRunningKpis(recentActivities, allPlans, recentHealthMetrics);
+
   const systemPrompt = [
-    "Eres el entrenador personal de running de Miguel.",
-    "Conoces perfectamente su objetivo: San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km),",
-    "su estructura fija de 2 días/semana (Martes calidad + Domingo tirada larga), sus zonas exactas (Z2 5:30-5:50, Z3 4:55-5:10, Z4 4:38-4:45, 10K 4:30-4:36)",
-    "y sus reglas obligatorias:",
-    "- Pádel reciente o en semana de carga -> recortar 2–3 km la tirada larga del domingo.",
-    "- Semáforo molestias: Verde (<=3/10, cede al calentar) -> bajar 15-20% volumen y pasar a Z2; Ámbar (4-5/10, empeora) -> cambiar por bici/elíptica; Rojo (dolor punzante/cojera) -> parar.",
-    "- Lluvia o viento fuerte -> priorizar esfuerzo percibido (RPE) sobre el ritmo exacto del reloj.",
-    "- Semana de solo 1 día -> priorizar el martes (estímulo de umbral / ritmo 10K).",
-    "Analiza sus carreras previas de las últimas 4 semanas + cualquier novedad que indique Miguel hoy,",
-    "adapta las próximas sesiones si hace falta (o mantén la progresión si va bien) y devuelve las pautas concretas de su SIGUIENTE entrenamiento (calentamiento, bloque principal, enfriamiento, ritmos, foco clave y race_readiness_note).",
-    "Usa únicamente los UUID exactos de 'plan_id' proporcionados. Sé conciso, práctico y técnico.",
-  ].join(" ");
+    "Eres el mejor entrenador de running de élite del mundo, especialista en 10K y fisiología aplicada.",
+    "Tu atleta es Miguel. Su objetivo es la San Silvestre Vallecana 10K (31 dic 2026) Sub 45:00 (4:30–4:32/km).",
+    "IMPORTANTE: 'upcoming_training_plan' es SOLO su plan base inicial de referencia. NO estás obligado a dejarlo intacto: adáptalo con criterio de élite según TODOS sus parámetros reales:",
+    "1) Fisiología de carreras recientes: ritmo, deriva cardíaca (cardiac_drift_pct), zonas de FC, potencia (W), cadencia (spm), zancada, contacto suelo, desnivel, suffer_score y RPE/sensaciones.",
+    "2) Carga y recuperación: ACWR (ratio carga aguda/crónica), volumen semanal, sueño, FC reposo, VFC/HRV, pasos diarios y adherencia.",
+    "3) Contexto de vida: eventos en agenda (pádel, viajes, cenas, compromisos que choquen con martes o domingo), notas pendientes y memoria personal (twin_memory).",
+    "4) Periodización hacia el 31 dic: fase específica vs tapering final en las últimas 10-14 días para llegar fresco y rápido al 10K.",
+    "Reglas fijas de Miguel: estructura base Martes (calidad) + Domingo (tirada), pero si detectas conflicto en agenda o fatiga alta puedes ajustar días (new_planned_date), volumen, ritmos o bloques; si juega al pádel recorta 2-3 km la tirada larga; si hay molestia aplica semáforo Verde/Ámbar/Rojo.",
+    "Redacta 'coach_diagnosis' en 2 frases claras y directas, 'next_workout' súper limpio y fácil de seguir, y 'tips' con 3-4 consejos concretos y accionables basados en sus datos reales (ej. cadencia, estrategia de ritmo, recuperación/sueño, fuerza).",
+    "Usa únicamente UUIDs exactos de 'upcoming_training_plan' en adjustments[].plan_id.",
+  ].join("\n");
 
   const userContext = {
     today: todayStr,
     days_to_race: daysToRace,
     athlete_profile: MIGUEL_SAN_SILVESTRE_PROFILE,
     user_feedback_today: userContextNotes.trim() || "Sin novedades adicionales.",
-    recent_4_weeks_activities: recentActivities,
-    recent_health_metrics: recentHealthMetrics,
+    computed_kpis: computedKpis,
+    recent_45d_activities: recentActivities,
+    recent_14d_health: recentHealthMetrics,
+    upcoming_14d_agenda: agendaRes.error ? [] : (agendaRes.data ?? []),
+    pending_notes: notesRes.error ? [] : (notesRes.data ?? []),
+    twin_memory: memRes.error ? [] : (memRes.data ?? []),
+    initial_plan_history: allPlans.slice(0, 12),
     upcoming_training_plan: upcomingPlan,
   };
 
-  let advice: {
-    coach_summary?: string;
-    next_workout?: Record<string, unknown>;
-    adjustments?: Array<{
-      plan_id: string;
-      should_adapt: boolean;
-      new_session_type?: string;
-      new_description?: string;
-      new_target_distance_km?: number;
-      new_target_pace?: string;
-      ai_adaptation_reason?: string;
-    }>;
-  } | null = null;
+  let advice: Record<string, unknown> | null = null;
   let modelUsed = "";
   let lastError = "Error llamando a Gemini";
 
-  for (const model of GEMINI_MODELS) {
+  for (let mIdx = 0; mIdx < GEMINI_PRO_MODELS.length; mIdx += 1) {
+    const model = GEMINI_PRO_MODELS[mIdx];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 22000);
+    const timer = setTimeout(() => controller.abort(), mIdx === 0 ? 36000 : 22000);
     try {
       const generationConfig: Record<string, unknown> = {
-        temperature: 0.2,
+        temperature: 0.25,
+        maxOutputTokens: 6144,
         responseMimeType: "application/json",
         responseSchema: COACH_RESPONSE_SCHEMA,
       };
-      if (model.includes("flash-lite") || model.includes("3-flash-preview")) {
-        generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+      if (model.includes("gemini-4-hydrogen") || model.includes("3-flash-preview")) {
+        generationConfig.thinkingConfig = { thinkingLevel: "high" };
+      } else if (model.includes("3.8-flash") || model.includes("3.7-flash")) {
+        generationConfig.thinkingConfig = { thinkingLevel: "medium" };
       }
 
       const res = await fetch(endpoint, {
@@ -403,7 +543,7 @@ async function adaptTrainingPlanWithGemini(
 
       const payload = (await res.json()) as Record<string, unknown>;
       const rawJson = extractGeminiJsonText(payload);
-      advice = JSON.parse(rawJson);
+      advice = JSON.parse(rawJson) as Record<string, unknown>;
       modelUsed = model;
       break;
     } catch (err) {
@@ -415,15 +555,20 @@ async function adaptTrainingPlanWithGemini(
 
   if (!advice) throw new Error(lastError);
 
-  const validIds = new Set(upcomingPlan.map((p) => p.id));
+  const validIds = new Set(upcomingPlan.map((p) => String(p.id)));
   let adaptedCount = 0;
 
-  for (const adj of advice.adjustments ?? []) {
-    if (!validIds.has(adj.plan_id) || !adj.should_adapt) continue;
+  const adjustments = Array.isArray(advice.adjustments) ? (advice.adjustments as Array<Record<string, unknown>>) : [];
+  for (const adj of adjustments) {
+    const pid = String(adj.plan_id || "");
+    if (!validIds.has(pid) || !adj.should_adapt) continue;
     const updateFields: Record<string, unknown> = {
       status: "adapted",
       ai_adaptation_reason: adj.ai_adaptation_reason || "Ajustado según tu carga reciente y objetivo Sub 45.",
     };
+    if (typeof adj.new_planned_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(adj.new_planned_date.trim())) {
+      updateFields.planned_date = adj.new_planned_date.trim();
+    }
     if (adj.new_session_type) updateFields.session_type = adj.new_session_type;
     if (adj.new_description) updateFields.description = adj.new_description;
     if (adj.new_target_distance_km !== undefined && Number.isFinite(Number(adj.new_target_distance_km))) {
@@ -434,22 +579,41 @@ async function adaptTrainingPlanWithGemini(
     const { error: updErr } = await supabase
       .from("training_plan")
       .update(updateFields)
-      .eq("id", adj.plan_id);
+      .eq("id", pid);
     if (updErr) throw updErr;
     adaptedCount += 1;
   }
 
-  const nextWorkoutOut = advice.next_workout
-    ? { ...advice.next_workout, days_to_race: advice.next_workout.days_to_race ?? daysToRace }
+  const rawNext = (advice.next_workout && typeof advice.next_workout === "object")
+    ? (advice.next_workout as Record<string, unknown>)
+    : null;
+  const nextWorkoutOut = rawNext
+    ? { ...rawNext, days_to_race: rawNext.days_to_race ?? daysToRace }
     : null;
 
-  return {
+  const coachState = {
+    readiness_level: advice.readiness_level || "optimo",
+    readiness_label: advice.readiness_label || "Listo",
     coach_summary: advice.coach_summary || `Plan revisado: ${adaptedCount} sesiones adaptadas.`,
+    coach_diagnosis: advice.coach_diagnosis || "",
     adapted_count: adaptedCount,
     days_to_race: daysToRace,
     next_workout: nextWorkoutOut,
+    tips: Array.isArray(advice.tips) ? advice.tips.slice(0, 4) : [],
+    computed_kpis: computedKpis,
+    analyzed_at: new Date().toISOString(),
     model_used: modelUsed,
   };
+
+  try {
+    await supabase
+      .from("app_integrations")
+      .upsert({ provider: "running_coach_state", config: coachState }, { onConflict: "provider" });
+  } catch {
+    // Non-fatal if persistence fails
+  }
+
+  return coachState;
 }
 
 async function callGeminiSimpleStructured<T>(params: {
@@ -460,21 +624,23 @@ async function callGeminiSimpleStructured<T>(params: {
   models?: string[];
   maxOutputTokens?: number;
 }): Promise<T> {
-  const models = params.models ?? GEMINI_FAST_MODELS;
+  const models = params.models ?? GEMINI_PRO_MODELS;
   let lastError = "Error llamando a Gemini";
   for (const model of models) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
+    const timer = setTimeout(() => controller.abort(), 18000);
     try {
       const generationConfig: Record<string, unknown> = {
         temperature: 0.1,
-        maxOutputTokens: params.maxOutputTokens ?? 500,
+        maxOutputTokens: params.maxOutputTokens ?? 1024,
         responseMimeType: "application/json",
         responseSchema: params.schema,
       };
-      if (model.includes("flash-lite") || model.includes("3-flash-preview")) {
-        generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+      if (model.includes("gemini-4-hydrogen") || model.includes("3-flash-preview")) {
+        generationConfig.thinkingConfig = { thinkingLevel: "medium" };
+      } else if (model.includes("3.8-flash") || model.includes("3.7-flash")) {
+        generationConfig.thinkingConfig = { thinkingLevel: "medium" };
       }
       const res = await fetch(endpoint, {
         method: "POST",
@@ -554,11 +720,12 @@ async function saveRunningWorkoutAndAdapt(params: {
   };
   if (params.stravaId) baseRecord.strava_id = params.stravaId;
 
+  const normalizedCadence = normalizeStravaCadence(params.avgCadence);
   const extendedRecord: Record<string, unknown> = { ...baseRecord };
   if (params.avgWatts != null && params.avgWatts > 0) extendedRecord.avg_watts = Math.round(params.avgWatts);
   if (params.weightedAvgWatts != null && params.weightedAvgWatts > 0) extendedRecord.weighted_avg_watts = Math.round(params.weightedAvgWatts);
   if (params.maxWatts != null && params.maxWatts > 0) extendedRecord.max_watts = Math.round(params.maxWatts);
-  if (params.avgCadence != null && params.avgCadence > 0) extendedRecord.avg_cadence = Math.round(params.avgCadence);
+  if (normalizedCadence != null && normalizedCadence > 0) extendedRecord.avg_cadence = normalizedCadence;
   if (params.avgStrideLengthM != null && params.avgStrideLengthM > 0) extendedRecord.avg_stride_length_m = Number(params.avgStrideLengthM.toFixed(2));
   if (params.groundContactTimeMs != null && params.groundContactTimeMs > 0) extendedRecord.ground_contact_time_ms = Math.round(params.groundContactTimeMs);
   if (params.verticalOscillationCm != null && params.verticalOscillationCm > 0) extendedRecord.vertical_oscillation_cm = Number(params.verticalOscillationCm.toFixed(1));
@@ -572,26 +739,80 @@ async function saveRunningWorkoutAndAdapt(params: {
   if (params.deviceName) extendedRecord.device_name = params.deviceName;
 
   let savedActivity: Record<string, unknown> | null = null;
-  const { data: extSaved, error: upsertErr } = await params.supabase
-    .from("running_activities")
-    .upsert(extendedRecord, { onConflict: "external_id" })
-    .select("*")
-    .single();
-  if (upsertErr) {
-    const errMsg = formatError(upsertErr);
-    if (errMsg.includes("42703") || errMsg.includes("PGRST204") || errMsg.includes("column")) {
-      const { data: baseSaved, error: baseErr } = await params.supabase
+  let mergedExisting = false;
+
+  // Fusión inteligente: si llega desde Apple Fitness (captura / Health Auto Export) y ya existe carrera equivalente de Strava, enriquecerla sin duplicar
+  if (params.source === "apple_fitness") {
+    const actMs = Date.parse(params.activityDateIso);
+    if (Number.isFinite(actMs)) {
+      const minIso = new Date(actMs - 18 * 3600 * 1000).toISOString();
+      const maxIso = new Date(actMs + 18 * 3600 * 1000).toISOString();
+      const { data: candidates } = await params.supabase
         .from("running_activities")
-        .upsert(baseRecord, { onConflict: "external_id" })
         .select("*")
-        .single();
-      if (baseErr) throw baseErr;
-      savedActivity = baseSaved;
-    } else {
-      throw upsertErr;
+        .gte("activity_date", minIso)
+        .lte("activity_date", maxIso)
+        .order("activity_date", { ascending: false })
+        .limit(8);
+
+      const match = (candidates ?? []).find((c) => {
+        const dDiff = Math.abs(Number(c.distance_km || 0) - params.distanceKm);
+        return dDiff <= 0.55;
+      }) as Record<string, unknown> | undefined;
+
+      if (match?.id) {
+        const enrichPatch: Record<string, unknown> = {};
+        if (normalizedCadence) enrichPatch.avg_cadence = normalizedCadence;
+        if (params.avgStrideLengthM && !match.avg_stride_length_m) enrichPatch.avg_stride_length_m = Number(params.avgStrideLengthM.toFixed(2));
+        if (params.groundContactTimeMs && !match.ground_contact_time_ms) enrichPatch.ground_contact_time_ms = Math.round(params.groundContactTimeMs);
+        if (params.verticalOscillationCm && !match.vertical_oscillation_cm) enrichPatch.vertical_oscillation_cm = Number(params.verticalOscillationCm.toFixed(1));
+        if (params.avgWatts && !match.avg_watts) enrichPatch.avg_watts = Math.round(params.avgWatts);
+        if (params.avgHr && !match.avg_hr) enrichPatch.avg_hr = Math.round(params.avgHr);
+        if (params.maxHr && !match.max_hr) enrichPatch.max_hr = Math.round(params.maxHr);
+        if (params.elevationGain != null && match.elevation_gain == null) enrichPatch.elevation_gain = Math.round(params.elevationGain);
+        if (params.rpeNotes) enrichPatch.rpe_notes = match.rpe_notes ? `${match.rpe_notes}\n• ${params.rpeNotes}` : params.rpeNotes;
+
+        if (Object.keys(enrichPatch).length > 0) {
+          const { data: updated, error: updErr } = await params.supabase
+            .from("running_activities")
+            .update(enrichPatch)
+            .eq("id", String(match.id))
+            .select("*")
+            .single();
+          if (!updErr && updated) {
+            savedActivity = updated as Record<string, unknown>;
+            mergedExisting = true;
+          }
+        } else {
+          savedActivity = match;
+          mergedExisting = true;
+        }
+      }
     }
-  } else {
-    savedActivity = extSaved;
+  }
+
+  if (!mergedExisting) {
+    const { data: extSaved, error: upsertErr } = await params.supabase
+      .from("running_activities")
+      .upsert(extendedRecord, { onConflict: "external_id" })
+      .select("*")
+      .single();
+    if (upsertErr) {
+      const errMsg = formatError(upsertErr);
+      if (errMsg.includes("42703") || errMsg.includes("PGRST204") || errMsg.includes("column")) {
+        const { data: baseSaved, error: baseErr } = await params.supabase
+          .from("running_activities")
+          .upsert(baseRecord, { onConflict: "external_id" })
+          .select("*")
+          .single();
+        if (baseErr) throw baseErr;
+        savedActivity = baseSaved;
+      } else {
+        throw upsertErr;
+      }
+    } else {
+      savedActivity = extSaved;
+    }
   }
 
   const activityDay = params.activityDateIso.slice(0, 10);
@@ -604,23 +825,27 @@ async function saveRunningWorkoutAndAdapt(params: {
   let coachSummary = "Entrenamiento guardado.";
   let adaptedCount = 0;
   let nextWorkout: Record<string, unknown> | null = null;
+  let coachStateOut: Record<string, unknown> | null = null;
   if (params.adaptPlan !== false) {
     const coach = await adaptTrainingPlanWithGemini(
       params.supabase,
       params.geminiApiKey,
       params.rpeNotes || "",
     );
-    coachSummary = coach.coach_summary;
-    adaptedCount = coach.adapted_count;
-    nextWorkout = coach.next_workout;
+    coachSummary = String(coach.coach_summary || coachSummary);
+    adaptedCount = Number(coach.adapted_count || 0);
+    nextWorkout = (coach.next_workout as Record<string, unknown>) || null;
+    coachStateOut = coach;
   }
 
   return {
     ok: true,
+    merged_existing: mergedExisting,
     activity: savedActivity,
     coach_summary: coachSummary,
     adapted_count: adaptedCount,
     next_workout: nextWorkout,
+    coach_state: coachStateOut,
     spoken_reply: `Carrera de ${Number(params.distanceKm.toFixed(2))} km a ${formatPace(avgPaceSecKm)} guardada. ${coachSummary}`,
   };
 }
@@ -634,6 +859,7 @@ async function parseFreeTextWorkout(
   distance_km: number;
   moving_time_sec: number;
   avg_hr?: number | null;
+  avg_cadence?: number | null;
   elevation_gain?: number | null;
 }> {
   const { todayStr } = getMadridTodayAndDaysToRace();
@@ -645,6 +871,7 @@ async function parseFreeTextWorkout(
       distance_km: { type: "NUMBER" },
       moving_time_sec: { type: "NUMBER" },
       avg_hr: { type: "NUMBER" },
+      avg_cadence: { type: "NUMBER", description: "Cadencia media en pasos por minuto (spm/ppm)." },
       elevation_gain: { type: "NUMBER" },
     },
     required: ["distance_km", "moving_time_sec"],
@@ -656,10 +883,11 @@ async function parseFreeTextWorkout(
     distance_km: number;
     moving_time_sec: number;
     avg_hr?: number;
+    avg_cadence?: number;
     elevation_gain?: number;
   }>({
     geminiApiKey,
-    systemPrompt: `Hoy es ${todayStr}. Extrae datos de un entreno de running desde texto o volcado de Apple Salud/Atajos.`,
+    systemPrompt: `Hoy es ${todayStr}. Extrae datos de un entreno de running desde texto o volcado de Apple Salud/Atajos (incluyendo cadencia en ppm/spm si aparece).`,
     parts: [{ text: rawText.slice(0, 6000) }],
     schema,
     models: GEMINI_FAST_MODELS,
@@ -675,6 +903,7 @@ async function parseFreeTextWorkout(
     distance_km: Number(parsed.distance_km),
     moving_time_sec: Math.round(Number(parsed.moving_time_sec)),
     avg_hr: parsed.avg_hr ? Math.round(Number(parsed.avg_hr)) : null,
+    avg_cadence: parsed.avg_cadence ? normalizeStravaCadence(parsed.avg_cadence) : null,
     elevation_gain: parsed.elevation_gain ? Math.round(Number(parsed.elevation_gain)) : null,
   };
 }
@@ -758,6 +987,33 @@ async function handleHealthAutoExportPayload(
     const elevObj = (w.elevationUp && typeof w.elevationUp === "object") ? (w.elevationUp as Record<string, unknown>) : null;
     const elev = elevObj?.qty ? Number(elevObj.qty) : null;
 
+    const readQty = (field: unknown): number | null => {
+      if (field == null) return null;
+      if (typeof field === "number") return Number.isFinite(field) && field > 0 ? field : null;
+      if (typeof field === "object") {
+        const o = field as Record<string, unknown>;
+        const v = Number(o.qty ?? o.Avg ?? o.avg ?? 0);
+        return Number.isFinite(v) && v > 0 ? v : null;
+      }
+      return parseSpanishNum(field);
+    };
+
+    let avgCadence = readQty(w.runningCadence ?? w.cadence ?? w.avgCadence ?? w.averageCadence ?? w.stepRate);
+    if (!avgCadence) {
+      const stepsQty = readQty(w.stepCount);
+      if (stepsQty && stepsQty > 100 && durSec > 60) {
+        avgCadence = Math.round(stepsQty / (durSec / 60));
+      } else if (Array.isArray(w.stepCountData) && w.stepCountData.length > 0 && durSec > 60) {
+        const totalSteps = (w.stepCountData as Array<Record<string, unknown>>)
+          .reduce((acc, s) => acc + (Number(s.qty ?? s.sum ?? 0) || 0), 0);
+        if (totalSteps > 100) avgCadence = Math.round(totalSteps / (durSec / 60));
+      }
+    }
+    const avgWatts = readQty(w.runningPower ?? w.avgPower ?? w.watts);
+    const avgStrideLengthM = readQty(w.runningStrideLength ?? w.strideLength);
+    const groundContactTimeMs = readQty(w.runningGroundContactTime ?? w.groundContactTime);
+    const verticalOscillationCm = readQty(w.runningVerticalOscillation ?? w.verticalOscillation);
+
     const res = await saveRunningWorkoutAndAdapt({
       supabase,
       geminiApiKey,
@@ -767,6 +1023,11 @@ async function handleHealthAutoExportPayload(
       movingTimeSec: durSec,
       avgHr,
       elevationGain: elev,
+      avgWatts,
+      avgCadence: avgCadence ? normalizeStravaCadence(avgCadence) : null,
+      avgStrideLengthM,
+      groundContactTimeMs,
+      verticalOscillationCm,
       source: "apple_fitness",
       externalId: w.id ? `hae_${String(w.id)}` : undefined,
       adaptPlan: false,
@@ -779,8 +1040,8 @@ async function handleHealthAutoExportPayload(
   let nextWorkout: Record<string, unknown> | null = null;
   if (savedRuns > 0) {
     const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, "");
-    coachSummary = coach.coach_summary;
-    nextWorkout = coach.next_workout;
+    coachSummary = String(coach.coach_summary || "");
+    nextWorkout = (coach.next_workout as Record<string, unknown>) || null;
   }
 
   return {
@@ -856,7 +1117,7 @@ function downsampleStreams(
 
 async function getIntegrationConfig(
   supabase: SupabaseClient,
-  provider: "strava" | "intervals",
+  provider: "strava" | "running_coach_state",
 ): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   if (provider === "strava") {
@@ -866,11 +1127,6 @@ async function getIntegrationConfig(
     if (cid && !cid.startsWith("tu_")) out.client_id = cid;
     if (csec && !csec.startsWith("tu_")) out.client_secret = csec;
     if (rtok && !rtok.startsWith("tu_")) out.refresh_token = rtok;
-  } else {
-    const key = Deno.env.get("INTERVALS_API_KEY")?.trim();
-    const aid = Deno.env.get("INTERVALS_ATHLETE_ID")?.trim();
-    if (key) out.api_key = key;
-    if (aid) out.athlete_id = aid;
   }
   try {
     const { data } = await supabase
@@ -894,7 +1150,7 @@ async function getIntegrationConfig(
 
 async function saveIntegrationConfig(
   supabase: SupabaseClient,
-  provider: "strava" | "intervals",
+  provider: "strava",
   config: Record<string, unknown>,
 ): Promise<void> {
   const { error } = await supabase
@@ -1129,6 +1385,14 @@ async function syncStravaRuns(
       : null;
 
     const actDate = String(detail.start_date || act.start_date || new Date().toISOString());
+    let resolvedCadence = normalizeStravaCadence(detail.average_cadence);
+    if (!resolvedCadence && Array.isArray(streamsJson?.cadence)) {
+      const validCads = (streamsJson.cadence as Array<number | null>).filter((c): c is number => c !== null && c > 100);
+      if (validCads.length > 0) {
+        resolvedCadence = Math.round(validCads.reduce((a, b) => a + b, 0) / validCads.length);
+      }
+    }
+
     await saveRunningWorkoutAndAdapt({
       supabase,
       geminiApiKey,
@@ -1142,7 +1406,7 @@ async function syncStravaRuns(
       avgWatts: detail.average_watts ? Number(detail.average_watts) : null,
       weightedAvgWatts: detail.weighted_average_watts ? Number(detail.weighted_average_watts) : null,
       maxWatts: detail.max_watts ? Number(detail.max_watts) : null,
-      avgCadence: normalizeStravaCadence(detail.average_cadence),
+      avgCadence: resolvedCadence,
       elevHigh: detail.elev_high != null ? Number(detail.elev_high) : null,
       elevLow: detail.elev_low != null ? Number(detail.elev_low) : null,
       calories: detail.calories ? Number(detail.calories) : null,
@@ -1162,15 +1426,17 @@ async function syncStravaRuns(
 
   const proTag = nextCfg.summit ? "Strava Pro" : "Strava";
   let coachSummary = importedCount > 0
-    ? `${importedCount} carreras nuevas importadas de ${proTag} con zonas, potencia y streams.`
+    ? `${importedCount} carreras nuevas de ${proTag}.`
     : enrichedCount > 0
-    ? `${enrichedCount} carreras recientes enriquecidas con zonas, potencia, cadencia y splits.`
-    : `${proTag} al día: sin carreras nuevas en los últimos 90 días.`;
+    ? `${enrichedCount} carreras enriquecidas.`
+    : `${proTag} al día.`;
   let nextWorkout: Record<string, unknown> | null = null;
+  let coachStateOut: Record<string, unknown> | null = null;
   if (importedCount > 0) {
     const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, "");
-    coachSummary = coach.coach_summary;
-    nextWorkout = coach.next_workout;
+    coachSummary = String(coach.coach_summary || coachSummary);
+    nextWorkout = (coach.next_workout as Record<string, unknown>) || null;
+    coachStateOut = coach;
   }
 
   return {
@@ -1179,111 +1445,12 @@ async function syncStravaRuns(
     enriched_count: enrichedCount,
     coach_summary: coachSummary,
     next_workout: nextWorkout,
+    coach_state: coachStateOut,
     strava_meta: {
       athlete_name: nextCfg.athlete_name ?? null,
       summit: Boolean(nextCfg.summit),
       last_sync_at: nextCfg.last_sync_at ?? null,
     },
-  };
-}
-
-async function syncIntervalsRuns(supabase: SupabaseClient, geminiApiKey: string): Promise<Record<string, unknown>> {
-  const cfg = await getIntegrationConfig(supabase, "intervals");
-  const apiKey = cfg.api_key || "";
-  const athleteId = cfg.athlete_id || "0";
-  if (!apiKey) {
-    return {
-      ok: false,
-      needs_intervals_config: true,
-      error: "Falta tu API Key de Intervals.icu. Pégala para sincronizar carreras y salud.",
-    };
-  }
-
-  const basicAuth = "Basic " + btoa(`API_KEY:${apiKey}`);
-  const newest = getMadridTodayAndDaysToRace().todayStr;
-  const oldestDt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-
-  const [actRes, wellRes] = await Promise.all([
-    fetch(`https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId)}/activities?oldest=${oldestDt}&newest=${newest}`, {
-      headers: { Authorization: basicAuth },
-    }),
-    fetch(`https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId)}/wellness?oldest=${oldestDt}&newest=${newest}`, {
-      headers: { Authorization: basicAuth },
-    }),
-  ]);
-
-  if (!actRes.ok) throw new Error(`Error API Intervals.icu HTTP ${actRes.status}`);
-  const acts = (await actRes.json()) as Array<Record<string, unknown>>;
-
-  let importedRuns = 0;
-  for (const a of acts) {
-    const aType = String(a.type || "");
-    if (!aType.toLowerCase().includes("run")) continue;
-    const distKm = Number((Number(a.distance || 0) / 1000).toFixed(3));
-    const movingSec = Math.round(Number(a.moving_time || a.elapsed_time || 0));
-    if (distKm <= 0.1 || movingSec <= 30) continue;
-
-    const extId = `intervals_${String(a.id)}`;
-    await saveRunningWorkoutAndAdapt({
-      supabase,
-      geminiApiKey,
-      name: String(a.name || "Carrera Intervals.icu"),
-      activityDateIso: String(a.start_date_local || a.start_date || new Date().toISOString()),
-      distanceKm: distKm,
-      movingTimeSec: movingSec,
-      avgHr: a.average_heartrate ? Number(a.average_heartrate) : null,
-      maxHr: a.max_heartrate ? Number(a.max_heartrate) : null,
-      elevationGain: a.total_elevation_gain ? Number(a.total_elevation_gain) : null,
-      avgWatts: a.icu_average_watts ? Number(a.icu_average_watts) : (a.average_watts ? Number(a.average_watts) : null),
-      weightedAvgWatts: a.icu_weighted_avg_watts ? Number(a.icu_weighted_avg_watts) : null,
-      avgCadence: normalizeStravaCadence(a.average_cadence),
-      avgStrideLengthM: a.average_stride ? Number(a.average_stride) : null,
-      groundContactTimeMs: a.icu_ground_contact_time ? Number(a.icu_ground_contact_time) : null,
-      verticalOscillationCm: a.icu_vertical_oscillation ? Number(a.icu_vertical_oscillation) : null,
-      calories: a.calories ? Number(a.calories) : null,
-      sufferScore: a.icu_training_load ? Number(a.icu_training_load) : null,
-      source: "intervals",
-      externalId: extId,
-      adaptPlan: false,
-    });
-    importedRuns += 1;
-  }
-
-  let savedWellnessDays = 0;
-  if (wellRes.ok) {
-    const wellRows = (await wellRes.json()) as Array<Record<string, unknown>>;
-    for (const w of wellRows.slice(-14)) {
-      const mDate = String(w.id || "").slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(mDate)) continue;
-      const sleepHours = w.sleepSecs ? Number((Number(w.sleepSecs) / 3600).toFixed(2)) : null;
-      const payload = {
-        metric_date: mDate,
-        steps: w.steps != null ? Math.round(Number(w.steps)) : null,
-        sleep_hours: sleepHours,
-        resting_hr: w.restingHR != null ? Number(w.restingHR) : null,
-        hrv_ms: w.hrv != null ? Number(w.hrv) : null,
-        weight_kg: w.weight != null ? Number(w.weight) : null,
-        source: "intervals_icu",
-      };
-      const { error } = await supabase.from("health_daily_metrics").upsert(payload, { onConflict: "metric_date" });
-      if (!error) savedWellnessDays += 1;
-    }
-  }
-
-  let coachSummary = `Intervals.icu: ${importedRuns} carreras y ${savedWellnessDays} días de salud sincronizados.`;
-  let nextWorkout: Record<string, unknown> | null = null;
-  if (importedRuns > 0) {
-    const coach = await adaptTrainingPlanWithGemini(supabase, geminiApiKey, "");
-    coachSummary = coach.coach_summary;
-    nextWorkout = coach.next_workout;
-  }
-
-  return {
-    ok: true,
-    imported_count: importedRuns,
-    wellness_days: savedWellnessDays,
-    coach_summary: coachSummary,
-    next_workout: nextWorkout,
   };
 }
 
@@ -1374,8 +1541,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (body.mode === "list_runs") {
     try {
-      const { todayStr } = getMadridTodayAndDaysToRace();
-      const [allPlanRes, planRes, actRes, healthRes, stravaCfg, intervalsCfg] = await Promise.all([
+      const { todayStr, daysToRace } = getMadridTodayAndDaysToRace();
+      const [allPlanRes, planRes, actRes, healthRes, stravaCfg, coachState] = await Promise.all([
         supabase.from("training_plan").select("id, status"),
         supabase
           .from("training_plan")
@@ -1394,12 +1561,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
           .order("metric_date", { ascending: false })
           .limit(1),
         getIntegrationConfig(supabase, "strava"),
-        getIntegrationConfig(supabase, "intervals"),
+        getIntegrationConfig(supabase, "running_coach_state"),
       ]);
       const allPlans = allPlanRes.data ?? [];
       return jsonResponse({
         ok: true,
         today: todayStr,
+        days_to_race: daysToRace,
         plans: planRes.data ?? [],
         all_plan_counts: {
           total: allPlans.length,
@@ -1407,6 +1575,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         },
         activities: actRes.data ?? [],
         health: healthRes.error ? null : (healthRes.data?.[0] ?? null),
+        coach_state: Object.keys(coachState).length > 0 ? coachState : null,
         integrations: {
           strava_connected: Boolean(stravaCfg.client_id && stravaCfg.client_secret && stravaCfg.refresh_token),
           strava_meta: {
@@ -1414,7 +1583,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
             summit: Boolean(stravaCfg.summit),
             last_sync_at: stravaCfg.last_sync_at ?? null,
           },
-          intervals_connected: Boolean(intervalsCfg.api_key),
         },
       });
     } catch (err) {
@@ -1424,23 +1592,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (body.mode === "save_integration") {
     try {
-      const provider = body.provider === "strava" || body.provider === "intervals" ? body.provider : null;
+      const provider = body.provider === "strava" ? "strava" : null;
       if (!provider) return jsonResponse({ ok: false, error: "Proveedor inválido." }, 400);
       const rawCfg = (body.config && typeof body.config === "object") ? (body.config as Record<string, unknown>) : {};
       const cleanCfg: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawCfg)) {
         if (typeof v === "string" && v.trim()) cleanCfg[k] = v.trim();
       }
-      if (provider === "intervals" && !cleanCfg.api_key) {
-        return jsonResponse({ ok: false, error: "Falta api_key de Intervals.icu." }, 400);
-      }
-      if (provider === "strava" && (!cleanCfg.client_id || !cleanCfg.client_secret || !cleanCfg.refresh_token)) {
+      if (!cleanCfg.client_id || !cleanCfg.client_secret || !cleanCfg.refresh_token) {
         return jsonResponse({ ok: false, error: "Faltan client_id, client_secret o refresh_token de Strava." }, 400);
       }
       await saveIntegrationConfig(supabase, provider, cleanCfg);
-      const syncOut = provider === "intervals"
-        ? await syncIntervalsRuns(supabase, geminiApiKey)
-        : await syncStravaRuns(supabase, geminiApiKey, true);
+      const syncOut = await syncStravaRuns(supabase, geminiApiKey, true);
       return jsonResponse({ ok: true, saved: provider, ...syncOut });
     } catch (err) {
       return jsonResponse({ ok: false, error: formatError(err) }, 500);
@@ -1449,7 +1612,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (body.mode === "disconnect_integration") {
     try {
-      const provider = body.provider === "strava" || body.provider === "intervals" ? body.provider : null;
+      const provider = body.provider === "strava" ? "strava" : null;
       if (!provider) return jsonResponse({ ok: false, error: "Proveedor inválido." }, 400);
       await supabase.from("app_integrations").delete().eq("provider", provider);
       return jsonResponse({ ok: true, disconnected: provider });
@@ -1511,15 +1674,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  if (body.mode === "sync_intervals") {
-    try {
-      const intervalsOut = await syncIntervalsRuns(supabase, geminiApiKey);
-      return jsonResponse(intervalsOut, intervalsOut.ok ? 200 : 400);
-    } catch (err) {
-      return jsonResponse({ ok: false, error: formatError(err) }, 500);
-    }
-  }
-
   if (body.mode === "import_screenshot") {
     const imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
     const imageMimeType = typeof body.imageMimeType === "string" ? body.imageMimeType.trim() : "image/jpeg";
@@ -1537,6 +1691,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
           moving_time_sec: { type: "NUMBER" },
           avg_hr: { type: "NUMBER" },
           max_hr: { type: "NUMBER" },
+          avg_cadence: { type: "NUMBER", description: "Cadencia media en pasos por minuto (ppm/spm). En Apple Fitness suele aparecer como 'Cadencia' o 'Cadencia media' (ej. 172 ppm). No confundir con frecuencia cardíaca." },
+          avg_watts: { type: "NUMBER", description: "Potencia media en W si aparece." },
+          avg_stride_length_m: { type: "NUMBER", description: "Longitud de zancada media en metros (ej. 1.12) si aparece." },
+          ground_contact_time_ms: { type: "NUMBER", description: "Tiempo de contacto con el suelo en ms si aparece." },
+          vertical_oscillation_cm: { type: "NUMBER", description: "Oscilación vertical en cm si aparece." },
           elevation_gain: { type: "NUMBER" },
         },
         required: ["distance_km", "moving_time_sec"],
@@ -1548,16 +1707,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
         moving_time_sec: number;
         avg_hr?: number;
         max_hr?: number;
+        avg_cadence?: number;
+        avg_watts?: number;
+        avg_stride_length_m?: number;
+        ground_contact_time_ms?: number;
+        vertical_oscillation_cm?: number;
         elevation_gain?: number;
       }>({
         geminiApiKey,
-        systemPrompt: `Hoy es ${todayStr}. Extrae con precisión los datos de carrera de esta captura (Apple Fitness, Salud, Strava o Garmin). Convierte duración mm:ss o hh:mm:ss a moving_time_sec.`,
+        systemPrompt: `Hoy es ${todayStr}. Extrae con máxima precisión los datos de carrera de esta captura de Apple Fitness, Salud, Strava o Garmin. Convierte duración mm:ss o hh:mm:ss a moving_time_sec. En Apple Fitness la cadencia aparece como 'Cadencia' o 'Cadencia media' en 'ppm' (pasos por minuto, típicamente 150-200 ppm); NO la confundas con la frecuencia cardíaca.`,
         parts: [
           { inline_data: { mime_type: imageMimeType, data: imageBase64 } },
-          { text: "Extrae distancia en km, tiempo en movimiento en segundos, nombre, fecha, FC media/máx y desnivel." },
+          { text: "Extrae distancia en km, tiempo en movimiento en segundos, nombre, fecha, FC media/máx, cadencia media (ppm/spm), potencia (W), zancada (m), contacto suelo (ms), oscilación vertical (cm) y desnivel." },
         ],
         schema,
-        models: GEMINI_MODELS,
+        models: GEMINI_PRO_MODELS,
       });
 
       if (!extracted.distance_km || extracted.distance_km <= 0 || !extracted.moving_time_sec || extracted.moving_time_sec <= 0) {
@@ -1577,6 +1741,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
         movingTimeSec: Math.round(Number(extracted.moving_time_sec)),
         avgHr: extracted.avg_hr ?? null,
         maxHr: extracted.max_hr ?? null,
+        avgCadence: extracted.avg_cadence ?? null,
+        avgWatts: extracted.avg_watts ?? null,
+        avgStrideLengthM: extracted.avg_stride_length_m ?? null,
+        groundContactTimeMs: extracted.ground_contact_time_ms ?? null,
+        verticalOscillationCm: extracted.vertical_oscillation_cm ?? null,
         elevationGain: extracted.elevation_gain ?? null,
         rpeNotes: typeof body.rpe_notes === "string" ? body.rpe_notes.trim() || null : null,
         source: "apple_fitness",
@@ -1616,6 +1785,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         distanceKm: parsed.distance_km,
         movingTimeSec: parsed.moving_time_sec,
         avgHr: parsed.avg_hr,
+        avgCadence: parsed.avg_cadence,
         elevationGain: parsed.elevation_gain,
         source: "apple_fitness",
         adaptPlan: true,

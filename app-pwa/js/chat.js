@@ -148,10 +148,11 @@ function renderAiReplyIntoRow(row, data) {
     : "";
 
   const routeLabels = {
-    "auto-fast": "Auto · Lite",
+    "auto-pro": "Auto · Pro",
+    "auto-fast": "Auto · Flash",
     "auto-smart": "Auto · Flash",
     fast: "Rápido",
-    pro: "Pro"
+    pro: "Pro · Gemini 4"
   };
   const routeText = routeLabels[data.auto_route] || (data.model_used ? data.model_used.replace("gemini-", "") : "");
 

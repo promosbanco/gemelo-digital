@@ -150,24 +150,25 @@ def evaluate_alerts() -> int:
             source = quote["source"]
             logger.info("%s (%s): $%.4f | 24h: %+.2f%% | cond=%s umbral=%s", symbol, source, price, change_24h, condition, threshold)
 
+            price_fmt = f"${price:,.0f}" if price >= 1000 else f"${price:,.2f}"
             matched = False
             reason = ""
             if condition == "above" and threshold is not None and price >= threshold:
                 matched = True
-                reason = f"{symbol} alcanzó ${price:,.2f} (≥ ${threshold:,.2f})"
+                reason = f"Subió por encima de ${threshold:,.0f}"
             elif condition == "below" and threshold is not None and price <= threshold:
                 matched = True
-                reason = f"{symbol} bajó a ${price:,.2f} (≤ ${threshold:,.2f})"
+                reason = f"Bajó por debajo de ${threshold:,.0f}"
             elif condition == "signal":
                 pct_limit = threshold if threshold is not None else DEFAULT_SIGNAL_CHANGE_PCT
                 if abs(change_24h) >= pct_limit:
                     matched = True
-                    reason = f"{symbol} registra {change_24h:+.2f}% en 24h (${price:,.2f})"
+                    reason = f"{change_24h:+.1f}% en 24h"
 
             if matched:
                 send_push_notification(
-                    title=f"₿ Alerta {symbol}",
-                    body=f"{reason} · Fuente: {source}",
+                    title=f"₿ {symbol} · {price_fmt}",
+                    body=reason,
                     url="./?tab=crypto",
                     tag=f"crypto-{alert_id}",
                     data={"alert_id": alert_id, "symbol": symbol, "price": price},

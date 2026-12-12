@@ -8,7 +8,7 @@ export const CONFIG = {
   VAPID_PUBLIC_KEY: "BPsNwpWUsJR1wEpCQ5KicQBPl1nRK9EfCfLl4c60PviwFr9SPrpW5dKe9xj4zxUzTtP6SiZSAb5VpShBgL4GSS8",
   EDGE_FUNCTION_NAME: "ingest-voice",
   APPLE_HEALTH_FUNCTION: "sync-apple-health",
-  PWA_VERSION: "v6.5"
+  PWA_VERSION: "v7.0"
 };
 
 export const isConfigured =
@@ -31,8 +31,9 @@ export const STORAGE_KEYS = {
   CHAT_HISTORY: "gemelo_chat_history_v3",
   ACTIVE_CONV_ID: "gemelo_active_conv_v1",
   NEXT_WORKOUT: "gemelo_next_workout_v2",
+  COACH_STATE: "gemelo_coach_state_v1",
   THEME: "gemelo_theme_v1",
-  MODEL_MODE: "gemelo_model_mode_v1",
+  MODEL_MODE: "gemelo_model_mode_v2",
   SAVED_DEALS: "gemelo_saved_deals_v1",
   DATA_CACHE: "gemelo_data_cache_v2",
   ASPECT_NOTES: "gemelo_aspect_notes_v1"
@@ -57,7 +58,7 @@ function getLocalYmd(dateObj = new Date()) {
 export const state = {
   currentSession: null,
   activeTab: "voice",
-  currentModelMode: "auto",
+  currentModelMode: "pro",
   activeConversationId: null,
   conversations: [],
   chatHistory: [],
@@ -79,16 +80,22 @@ export const state = {
 
   // Running
   currentNextWorkout: null,
+  coachState: null,
   cachedRuns: [],
   cachedHealthMetrics: [],
   stravaConnected: false,
   stravaMeta: null,
   lastStravaSyncAt: 0,
 
-  // Alertas de producto multi-web
+  // Alertas de producto multi-web & Chollos hoy
+  dealsSubtab: "alerts",
+  dealsSort: "recent",
   lastDealsScanAt: 0,
   cachedRadars: [],
   cachedFindingsByRadar: {},
+  trendingDeals: [],
+  trendingFilter: "all",
+  lastTrendingAt: 0,
 
   // Crypto X
   currentCryptoSubtab: "digest",

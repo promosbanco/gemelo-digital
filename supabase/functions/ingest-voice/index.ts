@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const EDGE_VERSION = "v6.4";
+const EDGE_VERSION = "v7.0";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -8,42 +8,47 @@ const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const GEMINI_FAST_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-flash-lite-latest",
-  "gemini-3.1-flash-lite",
+const GEMINI_PRO_MODELS = [
+  "gemini-4-hydrogen",
   "gemini-3-flash-preview",
+  "gemini-3.8-flash",
+  "gemini-flash-latest",
 ];
 
 const GEMINI_SMART_MODELS = [
+  "gemini-4-hydrogen",
   "gemini-3-flash-preview",
-  "gemini-flash-lite-latest",
-  "gemini-3.5-flash-lite",
-  "gemini-3.1-flash-lite",
+  "gemini-flash-latest",
 ];
 
-const GEMINI_MODELS = GEMINI_FAST_MODELS;
+const GEMINI_FAST_MODELS = [
+  "gemini-3-flash-preview",
+  "gemini-4-hydrogen",
+  "gemini-flash-latest",
+];
+
+const GEMINI_MODELS = GEMINI_PRO_MODELS;
 
 type GeminiModelMode = "auto" | "fast" | "pro";
-type GeminiAutoRoute = "auto-fast" | "auto-smart" | "fast" | "pro";
+type GeminiAutoRoute = "auto-pro" | "auto-smart" | "fast" | "pro";
 
 function selectGeminiAutoModels(
   modelMode: string | undefined,
   opts: { text?: string; hasAudio?: boolean; hasImage?: boolean } = {},
 ): { models: string[]; route: GeminiAutoRoute } {
-  const mode = (modelMode || "auto").toLowerCase().trim() as GeminiModelMode;
+  const mode = (modelMode || "pro").toLowerCase().trim() as GeminiModelMode;
   if (mode === "fast") return { models: GEMINI_FAST_MODELS, route: "fast" };
-  if (mode === "pro") return { models: GEMINI_SMART_MODELS, route: "pro" };
+  if (mode === "pro") return { models: GEMINI_PRO_MODELS, route: "pro" };
 
   const txt = (opts.text || "").toLowerCase();
   const isComplex =
     Boolean(opts.hasAudio || opts.hasImage) ||
-    txt.length > 140 ||
-    /\b(plan|estrategia|analiza|compara|briefing|chollos?|entrenamiento|san silvestre|tirada|resumen|resume|explica|por qu[eé]|agenda|agend|cita|citas|calendario|evento|reuni[oó]n|quedar|quedada|recorda|recu[eé]rdame|av[ií]same|mueve|mover|cambia|cambiar|posp[oó]n|cancela|borra|elimina|apunta|apuntar|a[nñ]ade|program|ma[nñ]ana|pasado|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|semana|\d{1,2}:\d{2}|a\s+las?\s+\d)\b/i.test(txt);
+    txt.length > 65 ||
+    /\b(plan|estrategia|analiza|compara|briefing|chollos?|entrenamiento|entreno|running|san silvestre|tirada|cadencia|consejo|recomienda|opina|explica|por qu[eé]|c[oó]mo|resumen|resume|crypto|btc|eth|agenda|calendario|evento|reuni[oó]n)\b/i.test(txt);
 
   return isComplex
-    ? { models: GEMINI_SMART_MODELS, route: "auto-smart" }
-    : { models: GEMINI_FAST_MODELS, route: "auto-fast" };
+    ? { models: GEMINI_PRO_MODELS, route: "auto-pro" }
+    : { models: GEMINI_SMART_MODELS, route: "auto-smart" };
 }
 
 const MIGUEL_RUNNING_PROFILE = {
@@ -157,6 +162,7 @@ interface IngestAction {
   distance_km?: number;
   duration_min_run?: number;
   avg_hr?: number;
+  avg_cadence?: number;
 }
 
 interface ChatHistoryItem {
@@ -711,13 +717,16 @@ async function callGeminiStructured<T>(params: {
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  fastThinking?: boolean;
+  thinkingLevel?: "high" | "medium" | "low" | "minimal";
 }): Promise<{ data: T; modelUsed: string }> {
-  const modelList = params.models && params.models.length > 0 ? params.models : GEMINI_FAST_MODELS;
+  const modelList = params.models && params.models.length > 0 ? params.models : GEMINI_PRO_MODELS;
   let lastError = "Sin respuesta de Gemini";
   for (let mIdx = 0; mIdx < modelList.length; mIdx += 1) {
     const model = modelList[mIdx];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`;
-    const perModelTimeout = Math.min(params.timeoutMs ?? 8000, Math.max(6000, (params.timeoutMs ?? 8000) - mIdx * 500));
+    const baseTimeout = params.timeoutMs ?? 24000;
+    const perModelTimeout = Math.min(baseTimeout, Math.max(8000, baseTimeout - mIdx * 1500));
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const controller = new AbortController();
@@ -725,13 +734,25 @@ async function callGeminiStructured<T>(params: {
 
       try {
         const generationConfig: Record<string, unknown> = {
-          temperature: params.temperature ?? 0.2,
-          maxOutputTokens: params.maxOutputTokens ?? 1024,
+          temperature: params.temperature ?? 0.25,
+          maxOutputTokens: params.maxOutputTokens ?? 4096,
           responseMimeType: "application/json",
           responseSchema: params.schema,
         };
-        if (model.includes("flash-lite") || model.includes("3-flash-preview")) {
-          generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+        if (params.fastThinking) {
+          if (model.includes("flash-lite") || model.includes("3-flash-preview") || model.includes("gemini-4-hydrogen")) {
+            generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+          }
+        } else if (params.thinkingLevel) {
+          if (model.includes("gemini-4-hydrogen") || model.includes("3-flash-preview")) {
+            generationConfig.thinkingConfig = { thinkingLevel: params.thinkingLevel };
+          } else if (model.includes("3.8-flash") || model.includes("3.7-flash")) {
+            generationConfig.thinkingConfig = {
+              thinkingLevel: params.thinkingLevel === "high" ? "medium" : params.thinkingLevel,
+            };
+          }
+        } else if (model.includes("3.8-flash") || model.includes("3.7-flash")) {
+          generationConfig.thinkingConfig = { thinkingLevel: "medium" };
         }
 
         const response = await fetch(endpoint, {
@@ -1278,7 +1299,7 @@ const GEMINI_RESPONSE_SCHEMA = {
     },
     reply: {
       type: "STRING",
-      description: "Respuesta concisa, directa e inteligente en español (2-4 frases o bullets cortos salvo que pida detalle).",
+      description: "Respuesta inteligente, directa y clara en español: breve en comandos simples y bien argumentada cuando requiera análisis.",
     },
     actions: {
       type: "ARRAY",
@@ -1342,6 +1363,7 @@ const GEMINI_RESPONSE_SCHEMA = {
           distance_km: { type: "NUMBER", description: "Distancia en km para log_run." },
           duration_min_run: { type: "NUMBER", description: "Duración total en minutos para log_run." },
           avg_hr: { type: "NUMBER", description: "Frecuencia cardíaca media opcional." },
+          avg_cadence: { type: "NUMBER", description: "Cadencia media en pasos por minuto (spm/ppm) para log_run o running_rpe." },
         },
         required: ["type"],
       },
@@ -1372,19 +1394,20 @@ async function askGeminiAssistant(params: {
   const currentYear = isoLocal.slice(0, 4);
 
   const systemPrompt = [
-    "Eres el Gemelo Digital de Miguel (Gemini). Respondes SIEMPRE en español, directo al dato, con MÁXIMA CONCISIÓN.",
+    "Eres el Gemelo Digital de Miguel (Gemini 4). Respondes SIEMPRE en español con criterio analítico real, claridad y cero relleno.",
     `Ahora: ${isoLocal} (${weekday}), ${params.timezone}. Año actual: ${currentYear}.`,
     `Referencia 14 días: ${calendarRef.join(" | ")}`,
     `Contexto JSON de Miguel:\n${JSON.stringify(params.contextData)}`,
     "",
-    "REGLA DE ORO DE CONCISIÓN:",
-    "- Responde en 1–3 frases cortas o 2–4 bullets muy breves. Dato concreto primero.",
-    "- PROHIBIDO el relleno ('¡Claro!', 'Por supuesto', 'Con gusto', 'Aquí tienes', repetir la pregunta).",
+    "ESTILO E INTELIGENCIA:",
+    "- CERO paja ('¡Claro!', 'Por supuesto', 'Con gusto', repetir la pregunta).",
+    "- Si es un comando o dato rápido (agendar, recordar, borrar, consulta simple), sé ultra directo (1–2 frases).",
+    "- Si pide análisis, estrategia, comparación, diagnóstico de running, finanzas o explicación compleja, razona en profundidad usando los datos reales de su contexto (carreras, salud, sueño, HRV, cadencia, agenda, memoria y mercado) y entrega conclusiones prácticas y accionables.",
     "- Usa 'follow_ups' con 0–2 chips de 2–4 palabras solo si aportan valor real.",
     "- Entiende referencias implícitas del historial ('cámbialo a las 7', 'bórralo', '¿y el domingo?').",
     "- Usa 'twin_memory' para datos personales y guárdalos cuando diga 'recuerda que...' o datos clave.",
     "- Si pregunta por crypto, X/Twitter, RealAlphaWhale o RoyalKane_X, usa 'latest_crypto_x_digest' del contexto.",
-    "- Si envía una IMAGEN: si es captura de Apple Fitness/Strava/Garmin, extrae distancia, duración, fecha y FC y emite 'log_run'; si es un ticket/reserva/cartel, emite 'agenda_event' o 'inbox_note'; si es un producto o precio, propón o crea 'price_radar'.",
+    "- Si envía una IMAGEN: si es captura de Apple Fitness/Strava/Garmin, extrae distancia, duración, fecha, FC y cadencia (spm/ppm, sin confundir con FC) y emite 'log_run'; si es un ticket/reserva/cartel, emite 'agenda_event' o 'inbox_note'; si es un producto o precio, propón o crea 'price_radar'.",
     "",
     "REGLA CRÍTICA DE FECHAS, HORAS Y ACCIONES DE AGENDA:",
     "- Calcula `date_local` ('YYYY-MM-DD') exactamente para CUALQUIER fecha que pida Miguel (esté o no en la referencia de 14 días). Si el mes ya pasó respecto a hoy, usa el año siguiente.",
@@ -1449,9 +1472,11 @@ async function askGeminiAssistant(params: {
     contents,
     schema: GEMINI_RESPONSE_SCHEMA,
     models,
-    temperature: 0.2,
-    maxOutputTokens: route === "auto-smart" || route === "pro" ? 1600 : 1024,
-    timeoutMs: route === "auto-smart" || route === "pro" ? 16000 : 9000,
+    temperature: 0.25,
+    maxOutputTokens: route === "pro" || route === "auto-pro" ? 4096 : 2048,
+    timeoutMs: route === "pro" || route === "auto-pro" ? 36000 : 18000,
+    thinkingLevel: route === "pro" || route === "auto-pro" ? "high" : route === "fast" ? "minimal" : "medium",
+    fastThinking: route === "fast",
   });
 
   if (!Array.isArray(data.actions)) data.actions = [];
@@ -1620,8 +1645,9 @@ async function fetchJinaMarkdown(targetUrl: string, timeoutMs = 8000): Promise<s
     const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
       signal: ctrl.signal,
       headers: {
-        "User-Agent": "Mozilla/5.0 GemeloDigital/6.2",
+        "User-Agent": BROWSER_UA,
         "Accept-Language": "es-ES,es;q=0.9",
+        "X-No-Cache": "true",
       },
     });
     if (!res.ok) return "";
@@ -1733,27 +1759,135 @@ function adjustMultiSizeOfferPrice(title: string, basePrice: number, query: stri
   return basePrice;
 }
 
+function mapChollometroCategory(rawCat: string): string {
+  const c = stripAccentsLower(rawCat);
+  if (/(electron|tecnolog|inform|telefon|tv|audio|fotograf|consola|videojueg|pc|gaming)/.test(c)) {
+    return /(consola|videojueg|gaming|pc gaming)/.test(c) ? "gaming" : "tech";
+  }
+  if (/(hogar|vivienda|cocina|jardin|bricolaje|electrodom)/.test(c)) return "hogar";
+  if (/(deporte|fitness|salud|running|aire libre|ciclismo)/.test(c)) return "deporte";
+  return "otros";
+}
+
+function cleanChollometroLink(rawLink: string): string {
+  try {
+    const u = new URL(rawLink);
+    u.searchParams.delete("utm_source");
+    u.searchParams.delete("utm_medium");
+    u.searchParams.delete("utm_campaign");
+    u.searchParams.delete("utm_content");
+    return u.toString();
+  } catch {
+    return rawLink.split("?")[0];
+  }
+}
+
+async function fetchChollometroRssFeed(feedType: "hot" | "new"): Promise<ChollometroDeal[]> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(`https://www.chollometro.com/rss/${feedType}?t=${Date.now()}`, {
+      signal: ctrl.signal,
+      headers: {
+        "User-Agent": BROWSER_UA,
+        "Accept-Language": "es-ES,es;q=0.9",
+        "Cache-Control": "no-cache",
+      },
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const items = xml.match(/<item>([\s\S]*?)<\/item>/gi) ?? [];
+    const out: ChollometroDeal[] = [];
+
+    for (const itemXml of items) {
+      const rawTitle = extractTag(itemXml, "title");
+      const rawLink = extractTag(itemXml, "link");
+      if (!rawTitle || !rawLink) continue;
+
+      let temp = 0;
+      let title = rawTitle;
+      const tempMatch = /^(\d+)°\s*-\s*(.+)$/.exec(rawTitle);
+      if (tempMatch) {
+        temp = Number(tempMatch[1]) || 0;
+        title = tempMatch[2].trim();
+      }
+
+      const merchM = /<pepper:merchant[^>]*name="([^"]*)"[^>]*price="([^"]*)"/i.exec(itemXml)
+        || /<pepper:merchant[^>]*price="([^"]*)"[^>]*name="([^"]*)"/i.exec(itemXml);
+      let store = "Chollómetro";
+      let price: number | null = null;
+      if (merchM) {
+        if (itemXml.indexOf('name="') < itemXml.indexOf('price="')) {
+          store = decodeXmlEntities(merchM[1]).trim() || "Chollómetro";
+          price = parsePriceToNumber(merchM[2]);
+        } else {
+          price = parsePriceToNumber(merchM[1]);
+          store = decodeXmlEntities(merchM[2]).trim() || "Chollómetro";
+        }
+      }
+      if (price === null) {
+        const titlePrice = title.match(/(\d[\d.,]*)\s*€/);
+        if (titlePrice) price = parsePriceToNumber(titlePrice[1]);
+      }
+      if (price === null || price <= 0) continue;
+
+      const mediaM = /<media:(?:content|thumbnail)[^>]*url="([^"]+)"/i.exec(itemXml);
+      const imageUrl = mediaM ? decodeXmlEntities(mediaM[1]).trim() : null;
+      const pubRaw = extractTag(itemXml, "pubDate");
+      const pubMs = pubRaw ? Date.parse(pubRaw) : NaN;
+      const publishedAt = Number.isFinite(pubMs) ? new Date(pubMs).toISOString() : new Date().toISOString();
+      const rawCat = extractTag(itemXml, "category");
+      const link = cleanChollometroLink(rawLink);
+      const idMatch = /-(\d+)(?:$|\?)/.exec(link);
+      const tid = idMatch ? idMatch[1] : stableDealGuid("chollorss", link, title, price);
+
+      out.push({
+        guid: idMatch ? `chollo_${tid}` : tid,
+        title,
+        link,
+        price,
+        price_text: formatEuroPrice(price),
+        next_best_price: null,
+        voucher_code: null,
+        store,
+        source_site: "Chollómetro",
+        is_editorial: false,
+        category: mapChollometroCategory(rawCat),
+        temperature: temp,
+        image_url: imageUrl,
+        published_at: publishedAt,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchChollometroOffers(query: string): Promise<ChollometroDeal[]> {
   const variants = buildChollometroQueries(query);
   if (variants.length === 0) return [];
   const out: ChollometroDeal[] = [];
   const seenIds = new Set<string>();
+  const maxAgeMs = 35 * 24 * 3600 * 1000;
+  const nowMs = Date.now();
 
   await Promise.all(
     variants.map(async (variant) => {
+      const targetUrl = `https://www.chollometro.com/search?q=${encodeURIComponent(variant)}&sortBy=new&hide_expired=true`;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 9000);
       try {
-        const res = await fetch(
-          `https://www.chollometro.com/search?q=${encodeURIComponent(variant)}&hide_expired=true`,
-          {
-            signal: ctrl.signal,
-            headers: {
-              "User-Agent": BROWSER_UA,
-              "Accept-Language": "es-ES,es;q=0.9",
-            },
+        const res = await fetch(targetUrl, {
+          signal: ctrl.signal,
+          headers: {
+            "User-Agent": BROWSER_UA,
+            "Accept-Language": "es-ES,es;q=0.9",
+            "Cache-Control": "no-cache",
           },
-        );
+        });
         if (!res.ok) return;
         const htmlText = await res.text();
         const matches = htmlText.matchAll(/data-vue3='([^']+)'/g);
@@ -1768,6 +1902,11 @@ async function fetchChollometroOffers(query: string): Promise<ChollometroDeal[]>
             if (!t || t.isExpired || t.isGone) continue;
             const tid = String(t.threadId || "");
             if (!tid || seenIds.has(tid)) continue;
+
+            const pubSec = Number(t.publishedAt);
+            const pubMs = Number.isFinite(pubSec) && pubSec > 0 ? pubSec * 1000 : nowMs;
+            if (nowMs - pubMs > maxAgeMs) continue;
+
             const rawPrice = Number(t.price);
             if (!Number.isFinite(rawPrice) || rawPrice <= 0) continue;
             const title = String(t.title || "").trim();
@@ -1789,10 +1928,7 @@ async function fetchChollometroOffers(query: string): Promise<ChollometroDeal[]>
             const nextBestRaw = Number(t.nextBestPrice);
             const nextBest = Number.isFinite(nextBestRaw) && nextBestRaw > adjustedPrice ? Math.round(nextBestRaw * 100) / 100 : null;
             const temp = Math.round(Number(t.temperature || 0)) || 0;
-            const pubSec = Number(t.publishedAt);
-            const publishedAt = Number.isFinite(pubSec) && pubSec > 0
-              ? new Date(pubSec * 1000).toISOString()
-              : new Date().toISOString();
+            const publishedAt = new Date(pubMs).toISOString();
 
             out.push({
               guid: `chollo_${tid}`,
@@ -1822,6 +1958,45 @@ async function fetchChollometroOffers(query: string): Promise<ChollometroDeal[]>
     }),
   );
 
+  // Fallback vía Jina (sin caché) si el fetch directo fue bloqueado
+  if (out.length === 0 && variants[0]) {
+    const md = await fetchJinaMarkdown(
+      `https://www.chollometro.com/search?q=${encodeURIComponent(variants[0])}&sortBy=new&hide_expired=true`,
+      8500,
+    );
+    if (md) {
+      const linkRe = /\[([^\]]{12,180})\]\((https:\/\/www\.chollometro\.com\/ofertas\/[^)]+-(\d+))\)/gi;
+      let lm: RegExpExecArray | null;
+      while ((lm = linkRe.exec(md)) !== null) {
+        const title = lm[1].replace(/\s+/g, " ").trim();
+        const link = cleanChollometroLink(lm[2]);
+        const tid = lm[3];
+        if (!tid || seenIds.has(tid)) continue;
+        const after = md.slice(lm.index, lm.index + 280);
+        const priceM = after.match(/(\d[\d.,]*)\s*€/);
+        const price = priceM ? parsePriceToNumber(priceM[1]) : null;
+        if (!price || price <= 0) continue;
+        seenIds.add(tid);
+        out.push({
+          guid: `chollo_${tid}`,
+          title,
+          link,
+          price,
+          price_text: formatEuroPrice(price),
+          next_best_price: null,
+          voucher_code: null,
+          store: "Chollómetro",
+          source_site: "Chollómetro",
+          is_editorial: false,
+          category: "producto",
+          temperature: 0,
+          image_url: null,
+          published_at: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
   return out;
 }
 
@@ -1831,11 +2006,18 @@ function filterAndRankProductOffers(rawOffers: ChollometroDeal[], query: string)
   const numericTokens = qTokens.filter((t) => /^\d+$/.test(t));
   const wordTokens = qTokens.filter((t) => !/^\d+$/.test(t));
   const queryWantsAccessory = DEAL_ACCESSORY_KEYWORDS.some((kw) => qNorm.includes(kw));
+  const nowMs = Date.now();
+  const maxAgeMs = 35 * 24 * 3600 * 1000;
 
   const scoredByKey = new Map<string, { deal: ChollometroDeal; score: number }>();
 
   for (const deal of rawOffers) {
     if (!deal.price || deal.price <= 0) continue;
+    if (deal.published_at) {
+      const pMs = Date.parse(deal.published_at);
+      if (Number.isFinite(pMs) && nowMs - pMs > maxAgeMs) continue;
+    }
+
     const tNorm = stripAccentsLower(deal.title);
 
     if (!queryWantsAccessory && DEAL_ACCESSORY_KEYWORDS.some((kw) => tNorm.includes(kw))) {
@@ -1871,9 +2053,21 @@ function filterAndRankProductOffers(rawOffers: ChollometroDeal[], query: string)
 
     let score = wordHits * 30 + synHits * 15 + numericTokens.length * 25;
     if (tNorm.includes(qNorm)) score += 40;
-    if (deal.source_site === "Chollómetro") score += 25;
+    if (deal.source_site === "Chollómetro") score += 30;
     if ((deal.temperature || 0) >= 100) score += 15;
-    if (deal.next_best_price && deal.next_best_price > deal.price) score += 10;
+    if (deal.next_best_price && deal.next_best_price > deal.price) {
+      const pct = Math.round(((deal.next_best_price - deal.price) / deal.next_best_price) * 100);
+      score += Math.min(25, 10 + Math.floor(pct / 2));
+    }
+
+    // Bonus fuerte por frescura real (evita que dominen resultados estáticos o viejos)
+    if (deal.published_at && deal.source_site === "Chollómetro") {
+      const ageHrs = Math.max(0, (nowMs - Date.parse(deal.published_at)) / 3600000);
+      if (ageHrs <= 24) score += 45;
+      else if (ageHrs <= 72) score += 30;
+      else if (ageHrs <= 168) score += 15;
+      else if (ageHrs > 504) score -= 20;
+    }
 
     const titleKey = tokenizeClean(deal.title).slice(0, 5).join("_");
     const storeKey = stripAccentsLower(deal.store || "").split(".")[0];
@@ -1898,6 +2092,9 @@ function filterAndRankProductOffers(rawOffers: ChollometroDeal[], query: string)
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
+    const tA = a.deal.published_at ? Date.parse(a.deal.published_at) : 0;
+    const tB = b.deal.published_at ? Date.parse(b.deal.published_at) : 0;
+    if (tB !== tA) return tB - tA;
     return (a.deal.price ?? 999999) - (b.deal.price ?? 999999);
   });
   return scored.slice(0, 12).map((s) => s.deal);
@@ -1910,25 +2107,76 @@ async function fetchOffersAcrossWebs(query: string): Promise<{
   const cleanQ = query.replace(/["'´`]+/g, " ").replace(/\s+/g, " ").trim();
   const qEnc = encodeURIComponent(cleanQ);
   const qPlus = encodeURIComponent(cleanQ).replace(/%20/g, "+");
-  const [cholloOffers, idealoMd, kelkooMd] = await Promise.all([
+  const [cholloOffers, rssNew, rssHot, idealoMd, kelkooMd] = await Promise.all([
     fetchChollometroOffers(query),
+    fetchChollometroRssFeed("new"),
+    fetchChollometroRssFeed("hot"),
     fetchJinaMarkdown(`https://www.idealo.es/resultados.html?q=${qEnc}`, 8000),
     fetchJinaMarkdown(`https://www.kelkoo.es/ss-${qPlus}.html`, 8000),
   ]);
 
+  const seenGuids = new Set(cholloOffers.map((d) => d.guid));
+  const extraRss = [...rssNew, ...rssHot].filter((d) => {
+    if (seenGuids.has(d.guid)) return false;
+    seenGuids.add(d.guid);
+    return true;
+  });
+
   const raw: ChollometroDeal[] = [
     ...cholloOffers,
+    ...extraRss,
     ...parseIdealoSearchMarkdown(idealoMd),
     ...parseKelkooSearchMarkdown(kelkooMd),
   ];
 
   const sourcesScanned: string[] = [];
-  if (cholloOffers.length > 0) sourcesScanned.push("Chollómetro (verificado)");
-  if (idealoMd) sourcesScanned.push("Idealo.es (multi-tienda)");
-  if (kelkooMd) sourcesScanned.push("Kelkoo (Amazon, PcComponentes, MediaMarkt...)");
+  if (cholloOffers.length > 0 || extraRss.length > 0) sourcesScanned.push("Chollómetro (en vivo)");
+  if (idealoMd) sourcesScanned.push("Idealo.es");
+  if (kelkooMd) sourcesScanned.push("Kelkoo");
 
   const filtered = filterAndRankProductOffers(raw, query);
   return { offers: filtered, sourcesScanned };
+}
+
+async function fetchTrendingDealsFeed(): Promise<{
+  deals: Array<Record<string, unknown>>;
+  fetched_at: string;
+}> {
+  const [hot, newest] = await Promise.all([
+    fetchChollometroRssFeed("hot"),
+    fetchChollometroRssFeed("new"),
+  ]);
+  const byGuid = new Map<string, ChollometroDeal>();
+  for (const d of [...hot, ...newest]) {
+    const prev = byGuid.get(d.guid);
+    if (!prev || d.temperature > prev.temperature) {
+      byGuid.set(d.guid, d);
+    }
+  }
+  const deals = Array.from(byGuid.values())
+    .sort((a, b) => {
+      const tB = b.published_at ? Date.parse(b.published_at) : 0;
+      const tA = a.published_at ? Date.parse(a.published_at) : 0;
+      const hB = Math.floor(tB / 3600000);
+      const hA = Math.floor(tA / 3600000);
+      if (Math.abs(hB - hA) >= 2) return tB - tA;
+      return (b.temperature || 0) - (a.temperature || 0);
+    })
+    .slice(0, 40)
+    .map((d) => ({
+      guid: d.guid,
+      title: d.title,
+      url: d.link,
+      price: d.price,
+      price_text: d.price_text,
+      store: d.store,
+      category: d.category || "otros",
+      temperature: d.temperature,
+      image_url: d.image_url,
+      published_at: d.published_at,
+    }));
+
+  return { deals, fetched_at: new Date().toISOString() };
 }
 
 function parseWatchMetadata(row: Record<string, unknown>): {
@@ -1989,12 +2237,28 @@ async function searchProductAcrossWebs(params: {
   let aiDegraded = false;
   const nowIso = new Date().toISOString();
 
-  for (const watch of watches) {
+  const scanWatch = async (watch: { id: string; query: string; max_price: number | null }) => {
     const { offers, sourcesScanned } = await fetchOffersAcrossWebs(watch.query);
     for (const s of sourcesScanned) allSources.add(s);
 
-    const topOffers = offers.slice(0, watches.length === 1 ? 10 : 5);
+    const topOffers = offers.slice(0, watches.length === 1 ? 10 : 6);
     const aiByIdx = new Map<number, { deal_rating?: string; ai_verdict?: string }>();
+    const isPersistedWatch = watch.id !== "instant";
+
+    const prevGuids = new Set<string>();
+    if (isPersistedWatch) {
+      try {
+        const { data: prevRows } = await params.supabase
+          .from("deal_findings")
+          .select("external_guid")
+          .eq("radar_id", watch.id);
+        for (const r of prevRows ?? []) {
+          if (r.external_guid) prevGuids.add(String(r.external_guid));
+        }
+      } catch {
+        // Ignore
+      }
+    }
 
     if (watches.length === 1 && topOffers.length > 0) {
       const compactForAi = topOffers.map((d, idx) => ({
@@ -2005,13 +2269,14 @@ async function searchProductAcrossWebs(params: {
         store: d.store,
         source_site: d.source_site,
         temperature: d.temperature || null,
+        published_at: d.published_at,
       }));
       const aiSchema = {
         type: "OBJECT",
         properties: {
           market_summary: {
             type: "STRING",
-            description: "1-2 frases cortas en español destacando los mejores chollos verificados en Chollómetro frente al precio habitual en tiendas y si conviene comprar ya.",
+            description: "1-2 frases cortas en español destacando los mejores chollos recientes frente al precio habitual y si conviene comprar ya.",
           },
           suggested_max_price: { type: "NUMBER" },
           verdicts: {
@@ -2046,7 +2311,7 @@ async function searchProductAcrossWebs(params: {
           models: GEMINI_FAST_MODELS,
           temperature: 0.15,
           maxOutputTokens: 1600,
-          timeoutMs: 6500,
+          timeoutMs: 8500,
         });
         marketSummary = aiRes.market_summary || "";
         suggestedMaxPrice = aiRes.suggested_max_price ?? null;
@@ -2057,7 +2322,6 @@ async function searchProductAcrossWebs(params: {
       }
     }
 
-    const isPersistedWatch = watch.id !== "instant";
     if (isPersistedWatch) {
       try {
         await params.supabase.from("deal_findings").delete().eq("radar_id", watch.id);
@@ -2079,12 +2343,14 @@ async function searchProductAcrossWebs(params: {
       const isChollo = offer.source_site === "Chollómetro";
       const realTemp = isChollo ? Math.max(0, offer.temperature || 0) : 0;
       const isHot = Boolean(aiInfo?.deal_rating === "chollazo" || meetsTarget || realTemp >= 150);
+      const extGuid = `${watch.id}:${offer.guid}`;
+      const isNew = prevGuids.size > 0 && !prevGuids.has(extGuid);
 
       let richVerdict = "";
       if (isChollo) {
         const parts: string[] = [];
+        if (isNew) parts.push("✨ Nuevo");
         if (meetsTarget) parts.push(`🎯 Bajo tu tope (${watch.max_price} €)`);
-        parts.push(`Chollómetro`);
         if (realTemp > 0) parts.push(`🔥 ${realTemp}°`);
         if (offer.next_best_price && offer.price && offer.next_best_price > offer.price) {
           const pct = Math.round(((offer.next_best_price - offer.price) / offer.next_best_price) * 100);
@@ -2094,16 +2360,17 @@ async function searchProductAcrossWebs(params: {
         if (offer.voucher_code) parts.push(`Cupón: ${offer.voucher_code}`);
         richVerdict = parts.join(" · ");
       } else {
-        richVerdict = aiInfo?.ai_verdict || (
+        const baseV = aiInfo?.ai_verdict || (
           meetsTarget
-            ? `🎯 Por debajo de tu tope (${watch.max_price} €) en ${offer.store}`
+            ? `🎯 Bajo tu tope (${watch.max_price} €) en ${offer.store}`
             : `Disponible en ${offer.store}`
         );
+        richVerdict = isNew ? `✨ Nuevo · ${baseV}` : baseV;
       }
 
       const dbRecord = {
         radar_id: isPersistedWatch ? watch.id : null,
-        external_guid: `${watch.id}:${offer.guid}`,
+        external_guid: extGuid,
         title: offer.title,
         price: offer.price,
         price_text: offer.price_text,
@@ -2120,6 +2387,7 @@ async function searchProductAcrossWebs(params: {
       recordsToSave.push(dbRecord);
       allMatchedDeals.push({
         ...dbRecord,
+        is_new: isNew,
         source_site: offer.source_site,
         deal_rating: aiInfo?.deal_rating || (isHot ? "chollazo" : "buen_precio"),
       });
@@ -2141,6 +2409,10 @@ async function searchProductAcrossWebs(params: {
         })
         .eq("id", watch.id);
     }
+  };
+
+  for (let i = 0; i < watches.length; i += 4) {
+    await Promise.all(watches.slice(i, i + 4).map(scanWatch));
   }
 
   return {
@@ -3496,7 +3768,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       supabase.from("chat_conversations").select("id").limit(1),
       supabase.from("crypto_x_profiles").select("id").limit(1),
       supabase.from("crypto_daily_digests").select("id").limit(1),
-      supabase.from("app_integrations").select("provider, config").in("provider", ["strava", "intervals"]),
+      supabase.from("app_integrations").select("provider, config").eq("provider", "strava"),
     ]);
     const intMap = new Map<string, Record<string, unknown>>();
     if (!integrationsRes.error) {
@@ -3511,13 +3783,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return v && !v.startsWith("tu_") ? v : "";
     };
     const stDb = intMap.get("strava") || {};
-    const ivDb = intMap.get("intervals") || {};
     const hasStrava = Boolean(
       (String(stDb.client_id || envVal("STRAVA_CLIENT_ID")).trim()) &&
       (String(stDb.client_secret || envVal("STRAVA_CLIENT_SECRET")).trim()) &&
       (String(stDb.refresh_token || envVal("STRAVA_REFRESH_TOKEN")).trim()),
     );
-    const hasIntervals = Boolean(String(ivDb.api_key || envVal("INTERVALS_API_KEY")).trim());
 
     return jsonResponse({
       ok: true,
@@ -3530,7 +3800,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
       has_ios_shortcut_secret: Boolean(iosShortcutSecret),
       has_strava_config: hasStrava,
       strava_summit: Boolean(stDb.summit),
-      has_intervals_config: hasIntervals,
       has_apify_config: Boolean(Deno.env.get("APIFY_API_TOKEN")),
       models: GEMINI_MODELS,
     });
@@ -3784,6 +4053,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
+  if (mode === "trending_deals") {
+    try {
+      const feed = await fetchTrendingDealsFeed();
+      return jsonResponse({ ok: true, ...feed });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: formatError(err) }, 500);
+    }
+  }
+
   if (mode === "refresh_crypto_x") {
     try {
       const digestOut = await refreshCryptoXDigest(supabase, geminiApiKey, timezone);
@@ -3845,8 +4123,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
         },
         models: GEMINI_FAST_MODELS,
         temperature: 0.0,
-        maxOutputTokens: 220,
+        maxOutputTokens: 250,
         timeoutMs: 8000,
+        fastThinking: true,
       });
       return jsonResponse({ ok: true, transcript: (data.transcript || "").trim(), model_used: modelUsed });
     } catch (err) {
@@ -3864,7 +4143,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const audioMimeType = typeof body.audioMimeType === "string" ? body.audioMimeType.trim() : "audio/mp4";
   const imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : undefined;
   const imageMimeType = typeof body.imageMimeType === "string" ? body.imageMimeType.trim() : "image/jpeg";
-  const modelMode = typeof body.model_mode === "string" ? body.model_mode : "auto";
+  const modelMode = typeof body.model_mode === "string" ? body.model_mode : "pro";
   let conversationId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "";
   let conversationTitle = "";
   let history: ChatHistoryItem[] = Array.isArray(body.history) ? (body.history as ChatHistoryItem[]) : [];
@@ -4242,21 +4521,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
           executed.push({ type: "create_habit", table: "habits", record: data });
         } else if (action.type === "running_rpe") {
           const rpeText = (action.rpe_notes ?? "").trim() || effectiveRawText;
+          const rawCad = Number(action.avg_cadence);
+          const normalizedCad = Number.isFinite(rawCad) && rawCad > 0 ? (rawCad < 120 ? Math.round(rawCad * 2) : Math.round(rawCad)) : null;
           const { data: latestRun, error: fetchError } = await supabase
             .from("running_activities")
-            .select("id, name, activity_date, rpe_notes")
+            .select("id, name, activity_date, rpe_notes, avg_cadence")
             .order("activity_date", { ascending: false })
             .limit(1)
             .maybeSingle();
           if (fetchError) throw fetchError;
 
           if (latestRun) {
-            const merged = latestRun.rpe_notes ? `${latestRun.rpe_notes}\n• ${rpeText}` : rpeText;
+            const updFields: Record<string, unknown> = {};
+            if (action.rpe_notes?.trim() || !normalizedCad) {
+              updFields.rpe_notes = latestRun.rpe_notes ? `${latestRun.rpe_notes}\n• ${rpeText}` : rpeText;
+            }
+            if (normalizedCad) updFields.avg_cadence = normalizedCad;
             const { data: updatedRun, error: updateError } = await supabase
               .from("running_activities")
-              .update({ rpe_notes: merged })
+              .update(updFields)
               .eq("id", latestRun.id)
-              .select("id, name, activity_date, rpe_notes")
+              .select("id, name, activity_date, rpe_notes, avg_cadence")
               .single();
             if (updateError) throw updateError;
             executed.push({ type: "running_rpe", table: "running_activities", record: updatedRun });
@@ -4282,6 +4567,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
           const movingTimeSec = Math.round(durationMin * 60);
           const avgPaceSecKm = Number((movingTimeSec / distanceKm).toFixed(2));
           const extId = `chat_${runDateYmd}_${Math.round(distanceKm * 100)}_${movingTimeSec}`;
+          const rawCad = Number(action.avg_cadence);
+          const normalizedCad = Number.isFinite(rawCad) && rawCad > 0 ? (rawCad < 120 ? Math.round(rawCad * 2) : Math.round(rawCad)) : null;
           const { data: savedRun, error: runErr } = await supabase
             .from("running_activities")
             .upsert(
@@ -4294,11 +4581,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
                 moving_time_sec: movingTimeSec,
                 avg_pace_sec_km: avgPaceSecKm,
                 avg_hr: action.avg_hr ? Number(action.avg_hr) : null,
+                avg_cadence: normalizedCad,
                 rpe_notes: action.rpe_notes?.trim() || null,
               },
               { onConflict: "external_id" },
             )
-            .select("id, name, distance_km, avg_pace_sec_km")
+            .select("id, name, distance_km, avg_pace_sec_km, avg_cadence")
             .single();
           if (runErr) throw runErr;
           await supabase

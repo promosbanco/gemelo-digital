@@ -17,11 +17,18 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 _ENV_LOADED = False
 _SUPABASE_CLIENT: Client | None = None
 
-GEMINI_MODELS = (
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash-lite",
+GEMINI_PRO_MODELS = (
+    "gemini-4-hydrogen",
     "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+)
+
+GEMINI_MODELS = (
+    "gemini-4-hydrogen",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-3.8-flash",
 )
 
 MIGUEL_RUNNING_PROFILE: dict[str, Any] = {
@@ -55,13 +62,15 @@ def call_gemini_json(
     user_payload: str,
     response_schema: dict[str, Any],
     temperature: float = 0.2,
-    max_output_tokens: int = 2048,
+    max_output_tokens: int = 4096,
+    prefer_pro: bool = False,
 ) -> dict[str, Any]:
-    """Llama a la cadena Gemini 3.x Flash con Structured Output y filtrado de partes thought."""
+    """Llama a la cadena Gemini 4 / 3.x con Structured Output y filtrado de partes thought."""
     gemini_api_key = get_env_required("GEMINI_API_KEY")
     last_err: str = "Error desconocido en Gemini"
+    models_chain = GEMINI_PRO_MODELS if prefer_pro else GEMINI_MODELS
 
-    for model in GEMINI_MODELS:
+    for model in models_chain:
         endpoint = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent?key={gemini_api_key}"
@@ -72,7 +81,11 @@ def call_gemini_json(
             "responseMimeType": "application/json",
             "responseSchema": response_schema,
         }
-        if "flash-lite" in model or "3-flash-preview" in model:
+        if prefer_pro and ("gemini-4-hydrogen" in model or "3-flash-preview" in model):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "high"}
+        elif prefer_pro and ("3.8-flash" in model or "3.7-flash" in model):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "medium"}
+        elif "flash-lite" in model:
             gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
 
         try:

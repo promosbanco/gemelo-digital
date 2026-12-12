@@ -1,9 +1,14 @@
-const CACHE_NAME = "gemelo-digital-pwa-v17";
+const CACHE_NAME = "gemelo-digital-pwa-v18";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.json",
+  "./icons/icon.svg",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/apple-touch-icon.png",
+  "./icons/favicon-32.png",
   "./js/main.js",
   "./js/config.js",
   "./js/utils.js",
@@ -80,6 +85,8 @@ self.addEventListener("push", (event) => {
 
   const options = {
     body: payload.body,
+    icon: "./icons/icon-192.png",
+    badge: "./icons/icon-192.png",
     tag: payload.tag || "gemelo-digital",
     renotify: true,
     data: {

@@ -88,7 +88,7 @@ export function applyTheme(theme) {
 }
 
 export function applyModelMode(mode) {
-  const valid = ["auto", "fast", "pro"].includes(mode) ? mode : "auto";
+  const valid = ["auto", "fast", "pro"].includes(mode) ? mode : "pro";
   state.currentModelMode = valid;
   const labels = { auto: "Auto", fast: "Rápido", pro: "Pro" };
   const lbl = document.getElementById("model-picker-label");
@@ -337,7 +337,6 @@ export async function openDiagnosticsModal() {
     has_v3_tables: false,
     has_v4_tables: false,
     has_strava_config: false,
-    has_intervals_config: false,
     has_apify_config: false
   };
   try {
@@ -360,8 +359,7 @@ export async function openDiagnosticsModal() {
       ${row("Edge Functions Supabase", st.ok, st.ok ? `Versión activa: ${st.version}` : st.version)}
       ${row("Migración SQL v4", st.has_v4_tables, st.has_v4_tables ? "Conversaciones, Running completo y Crypto X listos" : "Ejecuta supabase/migration_v4.sql en SQL Editor")}
       ${row("Google Calendar & Gmail", st.google_cal_v2, st.gmail_v3 ? "Sync bidireccional + Gmail v3" : "Configurar Apps Script")}
-      ${row("Strava Pro API", st.has_strava_config, st.has_strava_config ? `${st.strava_summit ? "Strava Pro activo" : "Conectado"} · potencia, cadencia, zonas y streams` : "Falta vincular cuenta en Running → Conectar Strava")}
-      ${row("Intervals.icu API", st.has_intervals_config, st.has_intervals_config ? "Sincronización avanzada activa" : "Añade INTERVALS_API_KEY si quieres métricas extra", true)}
+      ${row("Strava Pro API", st.has_strava_config, st.has_strava_config ? `${st.strava_summit ? "Strava Pro activo" : "Conectado"} · potencia, zonas y streams` : "Falta vincular cuenta en Running → Strava")}
       ${row("Apify Token (X / Twitter)", st.has_apify_config, st.has_apify_config ? "Lectura garantizada de perfiles X" : "Usando fallback X Syndication + RSS", true)}
       ${row("Notificaciones Push", pushActive, pushActive ? "Suscripción activa en este dispositivo" : "Actívalas en el menú lateral")}
       <button id="diag-relogin-btn" class="btn btn-secondary btn-sm" type="button">Reiniciar sesión local</button>
@@ -402,11 +400,11 @@ export function initUiShell() {
   }
   applyTheme(savedTheme === "dark" ? "dark" : "light");
 
-  // Modelo inicial
+  // Modelo inicial (Pro por defecto para máxima inteligencia)
   try {
-    applyModelMode(window.localStorage.getItem(STORAGE_KEYS.MODEL_MODE) || "auto");
+    applyModelMode(window.localStorage.getItem(STORAGE_KEYS.MODEL_MODE) || "pro");
   } catch {
-    applyModelMode("auto");
+    applyModelMode("pro");
   }
 
   // Modal close

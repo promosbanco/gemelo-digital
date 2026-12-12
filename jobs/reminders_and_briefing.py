@@ -101,8 +101,8 @@ def run_reminders(dry_run: bool = False) -> int:
         if local_dt.hour == 0 and local_dt.minute == 0:
             continue
         local_hhmm = local_dt.strftime("%H:%M")
-        title = f"📅 En breve: {ev['title']}"
-        body = f"A las {local_hhmm}" + (f" · {ev['notes']}" if ev.get("notes") else "")
+        title = f"📅 {local_hhmm} · {str(ev['title'])[:40]}"
+        body = (str(ev.get("notes") or "").strip() or "En breve")[:80]
         logger.info("Recordatorio evento -> %s (%s)", title, body)
         if not dry_run:
             send_push_notification(title=title, body=body, url="./?tab=agenda", tag=f"agenda-{ev['id']}")
@@ -128,8 +128,8 @@ def run_reminders(dry_run: bool = False) -> int:
     for note in notes:
         if note.get("notified_at"):
             continue
-        title = "⏰ Recordatorio pendiente"
-        body = str(note.get("content") or "Tienes una nota programada.")
+        title = "⏰ Recordatorio"
+        body = str(note.get("content") or "Nota pendiente.")[:90]
         logger.info("Recordatorio nota -> %s: %s", title, body)
         if not dry_run:
             send_push_notification(title=title, body=body, url="./?tab=agenda", tag=f"note-{note['id']}")
@@ -243,53 +243,22 @@ def run_daily_briefing(force: bool = False, dry_run: bool = False) -> int:
         for e in events_today
     ]
 
-    briefing_title = f"☀️ Tu día hoy · {now_madrid.strftime('%d/%m')}"
-    briefing_body = ""
-
-    schema = {
-        "type": "OBJECT",
-        "properties": {
-            "push_title": {"type": "STRING", "description": "Máx 45 caracteres."},
-            "push_body": {"type": "STRING", "description": "Resumen ultra conciso en español (máx 210 caracteres) de citas de hoy, notas pendientes y próximo entreno."},
-        },
-        "required": ["push_title", "push_body"],
-    }
-
-    context = {
-        "today_madrid": today_madrid,
-        "events_today": formatted_events,
-        "pending_notes": pending_notes,
-        "latest_health": latest_health,
-        "upcoming_training": upcoming_plan,
-        "recent_deals": recent_deals,
-        "running_goal": MIGUEL_RUNNING_PROFILE["goal"],
-    }
-
-    try:
-        with httpx.Client(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
-            res = call_gemini_json(
-                client,
-                system_prompt="Redacta una notificación Push matutina ultra concisa y práctica para Miguel en español.",
-                user_payload=json.dumps(context, ensure_ascii=False),
-                response_schema=schema,
-                temperature=0.2,
-            )
-            briefing_title = str(res.get("push_title") or briefing_title)[:50]
-            briefing_body = str(res.get("push_body") or "")[:240]
-    except Exception as exc:
-        logger.warning("Gemini fallback para briefing diario: %s", exc)
-        parts: list[str] = []
-        if formatted_events:
-            ev_txt = ", ".join(f"{e['time']} {e['title']}" for e in formatted_events[:2])
-            parts.append(f"Agenda: {ev_txt}")
-        else:
-            parts.append("Agenda libre hoy")
-        if pending_notes:
-            parts.append(f"{len(pending_notes)} notas pendientes")
-        if upcoming_plan:
-            nxt = upcoming_plan[0]
-            parts.append(f"Próx entreno ({nxt['planned_date']}): {nxt['session_type']}")
-        briefing_body = " · ".join(parts)
+    briefing_title = f"☀️ Hoy · {now_madrid.strftime('%d/%m')}"
+    parts: list[str] = []
+    if formatted_events:
+        ev_items = [f"{e['time']} {e['title']}".strip() for e in formatted_events[:2]]
+        ev_str = ", ".join(ev_items)
+        if len(formatted_events) > 2:
+            ev_str += f" (+{len(formatted_events) - 2})"
+        parts.append(ev_str)
+    today_plan = [p for p in upcoming_plan if str(p.get("planned_date") or "") == today_madrid]
+    if today_plan:
+        tp = today_plan[0]
+        km_s = f" {tp['target_distance_km']} km" if tp.get("target_distance_km") else ""
+        parts.append(f"🏃 {tp['session_type']}{km_s}")
+    if pending_notes:
+        parts.append(f"{len(pending_notes)} rec.")
+    briefing_body = (" · ".join(parts) or "Agenda libre hoy.")[:100]
 
     logger.info("Daily briefing -> %s | %s", briefing_title, briefing_body)
     if not dry_run:
@@ -381,49 +350,18 @@ def run_evening_wrapup(force: bool = False, dry_run: bool = False) -> int:
         for e in tomorrow_events
     ]
 
-    wrap_title = f"🌙 Cierre del día · {now_madrid.strftime('%d/%m')}"
-    wrap_body = ""
-    schema = {
-        "type": "OBJECT",
-        "properties": {
-            "push_title": {"type": "STRING", "description": "Máx 45 caracteres."},
-            "push_body": {
-                "type": "STRING",
-                "description": "Resumen nocturno conciso en español (máx 210 caracteres): recordatorios urgentes pendientes y primera cita o entreno de mañana.",
-            },
-        },
-        "required": ["push_title", "push_body"],
-    }
-    context = {
-        "today_madrid": today_madrid,
-        "tomorrow_madrid": tomorrow_str,
-        "urgent_or_due_today_tasks": [t.get("content") for t in today_urgent_tasks[:5]],
-        "tomorrow_events": formatted_tomorrow,
-        "tomorrow_training": tomorrow_plan,
-    }
-
-    try:
-        with httpx.Client(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
-            res = call_gemini_json(
-                client,
-                system_prompt="Redacta una notificación Push nocturna (21:30) amable y directa para que Miguel cierre el día y prepare mañana.",
-                user_payload=json.dumps(context, ensure_ascii=False),
-                response_schema=schema,
-                temperature=0.2,
-            )
-            wrap_title = str(res.get("push_title") or wrap_title)[:50]
-            wrap_body = str(res.get("push_body") or "")[:240]
-    except Exception as exc:
-        logger.warning("Gemini fallback para cierre nocturno: %s", exc)
-        parts: list[str] = []
-        if today_urgent_tasks:
-            parts.append(f"{len(today_urgent_tasks)} recordatorios pendientes")
-        if formatted_tomorrow:
-            ev0 = formatted_tomorrow[0]
-            parts.append(f"Mañana {ev0['time']} {ev0['title']}")
-        elif tomorrow_plan:
-            parts.append(f"Mañana entreno: {tomorrow_plan[0]['session_type']}")
-        wrap_body = " · ".join(parts) or "Todo en orden hoy. Mañana agenda despejada."
+    wrap_title = "🌙 Mañana"
+    parts: list[str] = []
+    if formatted_tomorrow:
+        ev0 = formatted_tomorrow[0]
+        parts.append(f"{ev0['time']} {ev0['title']}".strip())
+        if len(formatted_tomorrow) > 1:
+            parts[-1] += f" (+{len(formatted_tomorrow) - 1})"
+    if tomorrow_plan:
+        parts.append(f"🏃 {tomorrow_plan[0]['session_type']}")
+    if today_urgent_tasks:
+        parts.append(f"{len(today_urgent_tasks)} pendientes")
+    wrap_body = (" · ".join(parts) or "Mañana libre.")[:95]
 
     logger.info("Evening wrap-up -> %s | %s", wrap_title, wrap_body)
     if not dry_run:
@@ -492,69 +430,15 @@ def run_app_checkin(slot: str | None = None, force: bool = False, dry_run: bool 
     except Exception as exc:
         logger.debug("Check-in notas fallo: %s", exc)
 
-    crypto_summary = ""
-    try:
-        dig_rows = (
-            supabase.table("crypto_daily_digests")
-            .select("market_sentiment, headline")
-            .order("updated_at", desc=True)
-            .limit(1)
-            .execute()
-            .data
-            or []
-        )
-        if dig_rows:
-            sent_icon = {"alcista": "🟢", "bajista": "🔴", "mixto": "🟡", "neutral": "⚪"}.get(
-                str(dig_rows[0].get("market_sentiment") or ""),
-                "₿",
-            )
-            hl = str(dig_rows[0].get("headline") or "").strip()
-            if hl:
-                crypto_summary = f"{sent_icon} Crypto: {hl[:65]}"
-    except Exception as exc:
-        logger.debug("Check-in crypto fallo: %s", exc)
-
-    deals_txt = ""
-    try:
-        radars = (
-            supabase.table("price_radar")
-            .select("product_name, last_price")
-            .eq("active", True)
-            .order("product_name", desc=False)
-            .limit(5)
-            .execute()
-            .data
-            or []
-        )
-        if radars:
-            priced = [r for r in radars if r.get("last_price")]
-            if priced:
-                best_r = priced[0]
-                lp = float(best_r["last_price"])
-                lp_str = f"{int(lp)}€" if lp.is_integer() else f"{lp:.2f}€"
-                deals_txt = f"🏷️ {len(radars)} alertas (ej. {best_r['product_name'][:20]} {lp_str})"
-            else:
-                deals_txt = f"🏷️ {len(radars)} alertas activas"
-    except Exception as exc:
-        logger.debug("Check-in chollos fallo: %s", exc)
-
-    title = (
-        "✨ Repaso 14:00 UTC · Gemelo Digital"
-        if resolved_slot == "14"
-        else "🌙 Repaso 22:00 UTC · Gemelo Digital"
-    )
+    title = "✨ Tarde" if resolved_slot == "14" else "🌙 Noche"
     parts: list[str] = []
-    if resolved_slot == "14":
-        parts.append(f"📅 Hoy: {events_count} citas" + (f" (próx {next_event_txt})" if next_event_txt else ""))
-    else:
-        parts.append(f"📅 Mañana: {events_count} citas" + (f" ({next_event_txt})" if next_event_txt else ""))
-    parts.append(f"⏰ {pending_notes} recordatorios")
-    if crypto_summary:
-        parts.append(crypto_summary)
-    if deals_txt:
-        parts.append(deals_txt)
-    parts.append("Échale un vistazo a la app.")
-    body = " · ".join(parts)[:240]
+    if events_count == 1 and next_event_txt:
+        parts.append(f"📅 {next_event_txt}")
+    elif events_count > 1:
+        parts.append(f"📅 {events_count} citas" + (f" ({next_event_txt})" if next_event_txt else ""))
+    if pending_notes > 0:
+        parts.append(f"⏰ {pending_notes} pendientes")
+    body = (" · ".join(parts) or "Todo al día.")[:85]
 
     logger.info("App check-in (%s:00 UTC) -> %s | %s", resolved_slot, title, body)
     if not dry_run:

@@ -8,11 +8,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Gemelo" />
-  <link rel="manifest" href="./manifest.json" />
-  <link
-    rel="apple-touch-icon"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%234285f4'/%3E%3Cstop offset='50%25' stop-color='%239b72cb'/%3E%3Cstop offset='100%25' stop-color='%23d96570'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Cpath d='M256 122l28 84 84 28-84 28-28 84-28-84-84-28 84-28 28-84z' fill='%23ffffff'/%3E%3C/svg%3E"
-  />
+  <link rel="manifest" href="./manifest.json?v=3" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=3" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png?v=3" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg?v=3" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -88,21 +87,21 @@
         <strong id="topbar-title">Gemini</strong>
         <div class="model-picker-wrap" id="model-picker-wrap">
           <button id="model-picker-btn" class="model-pill-btn" type="button" aria-haspopup="true" aria-expanded="false">
-            <span id="model-picker-label">Auto</span>
+            <span id="model-picker-label">Pro</span>
             <span class="caret">▾</span>
           </button>
           <div id="model-picker-menu" class="model-popover hidden" role="menu">
-            <button type="button" class="model-opt is-selected" data-model="auto">
+            <button type="button" class="model-opt is-selected" data-model="pro">
+              <span>🧠 <strong>Pro</strong></span>
+              <small>Gemini 4 · Máxima inteligencia y razonamiento</small>
+            </button>
+            <button type="button" class="model-opt" data-model="auto">
               <span>✨ <strong>Auto</strong></span>
-              <small>Rápido por defecto, Pro si hace falta</small>
+              <small>Pro en análisis, Flash en comandos</small>
             </button>
             <button type="button" class="model-opt" data-model="fast">
               <span>⚡ <strong>Rápido</strong></span>
-              <small>Flash-Lite ultra veloz (&lt;1s)</small>
-            </button>
-            <button type="button" class="model-opt" data-model="pro">
-              <span>🧠 <strong>Pro</strong></span>
-              <small>Mayor razonamiento para análisis</small>
+              <small>Respuestas ágiles</small>
             </button>
           </div>
         </div>
@@ -225,62 +224,89 @@
         </div>
       </section>
 
-      <!-- PESTAÑA 3: RUNNING (SIN ATAJOS iOS · TELEMETRÍA COMPLETA) -->
+      <!-- PESTAÑA 3: RUNNING (LIMPIO · COACH IA · STRAVA + APPLE FITNESS) -->
       <section id="tab-running" class="tab-panel hidden">
-        <div class="race-banner">
-          <div style="flex:1; min-width:0;">
-            <strong>San Silvestre Vallecana · Sub 45:00</strong>
-            <span id="race-countdown-label">2 días/sem · 4:30–4:32/km</span>
-            <div class="progress-wrap">
-              <div id="race-progress-bar" class="progress-fill" style="width:0%;"></div>
+        <div class="run-hero">
+          <div class="run-hero-main">
+            <div class="run-hero-top">
+              <strong>San Silvestre · Sub 45:00</strong>
+              <span id="race-countdown-label" class="badge badge-accent">Objetivo 4:30/km</span>
             </div>
-            <span id="race-progress-text" class="progress-meta">0/0 sesiones</span>
+            <div class="run-hero-sub">
+              <span>Martes calidad · Domingo tirada</span>
+              <button id="strava-status-pill" class="run-strava-pill" type="button">Strava</button>
+            </div>
           </div>
+        </div>
+
+        <div class="run-actions-row">
+          <button id="adapt-plan-btn" class="btn btn-primary btn-sm" type="button">✨ Coach IA</button>
+          <button id="sync-strava-btn" class="ghost-pill-btn" type="button">↻ Strava</button>
+          <button id="import-fitness-btn" class="ghost-pill-btn" type="button">📷 Captura</button>
+          <input id="fitness-screenshot-input" type="file" accept="image/*" class="hidden" />
           <button id="strategy-modal-btn" class="ghost-pill-btn" type="button">Zonas</button>
         </div>
 
-        <div class="action-strip">
-          <button id="sync-strava-btn" class="btn btn-primary btn-sm" type="button">↻ Strava</button>
-          <button id="sync-intervals-btn" class="ghost-pill-btn" type="button">⚡ Intervals</button>
-          <button id="adapt-plan-btn" class="ghost-pill-btn" type="button">✨ Adaptar IA</button>
-        </div>
-
-        <div id="strava-status-bar" class="soft-card hidden"></div>
         <div id="next-workout-guide" class="soft-card is-accent hidden"></div>
-        <div id="running-analytics-card" class="soft-card hidden"></div>
+        <div id="running-tips-card" class="soft-card hidden"></div>
         <div id="health-metrics-card" class="soft-card hidden"></div>
 
-        <div class="section-label">Plan semanal</div>
+        <div class="section-label">Plan adaptado</div>
         <div id="training-plan-list" class="list-stack"></div>
 
-        <div class="section-label">Historial de carreras</div>
+        <div class="section-label">Últimas carreras</div>
         <div id="running-activities-list" class="list-stack"></div>
       </section>
 
-      <!-- PESTAÑA 4: ALERTAS PERSONALIZADAS MULTI-WEB -->
+      <!-- PESTAÑA 4: CHOLLOS Y ALERTAS EN VIVO -->
       <section id="tab-prices" class="tab-panel hidden">
-        <form id="add-alert-form" class="soft-card stack-form" style="padding:12px;">
-          <div class="alert-add-row">
-            <input id="alert-product-input" type="text" required placeholder="Producto a vigilar (ej. Televisión 65 pulgadas LG)" />
-            <input id="alert-max-input" type="number" min="1" step="1" placeholder="Tope €" class="alert-max-input" />
-            <button id="add-alert-btn" class="btn btn-primary btn-sm" type="submit">+ Vigilar</button>
+        <div class="subtab-bar">
+          <div class="segmented" id="deals-subtab-switch" role="tablist" aria-label="Secciones de Chollos">
+            <button type="button" class="seg-btn is-active" data-dealssub="alerts">Mis alertas</button>
+            <button type="button" class="seg-btn" data-dealssub="trending">Chollos hoy 🔥</button>
           </div>
-        </form>
-
-        <div class="row-between">
-          <div id="deals-status-bar" class="sync-status-line">Chollómetro (verificado) + Idealo y Kelkoo</div>
-          <button id="scan-deals-btn" class="ghost-pill-btn" type="button">↻ Escanear todas</button>
+          <button id="scan-deals-btn" class="ghost-pill-btn" type="button">↻ Actualizar</button>
         </div>
 
-        <div id="deal-market-card" class="soft-card is-accent hidden">
-          <div class="row-between">
-            <span class="micro-label">✨ Análisis multi-web</span>
-            <span id="deal-market-best" class="badge badge-success hidden"></span>
+        <div id="subpanel-deals-alerts" class="subpanel">
+          <form id="add-alert-form" class="soft-card stack-form" style="padding:12px;">
+            <div class="alert-add-row">
+              <input id="alert-product-input" type="text" required placeholder="Producto a vigilar (ej. Televisión 65 pulgadas LG)" />
+              <input id="alert-max-input" type="number" min="1" step="1" placeholder="Tope €" class="alert-max-input" />
+              <button id="add-alert-btn" class="btn btn-primary btn-sm" type="submit">+ Vigilar</button>
+            </div>
+          </form>
+
+          <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+            <div id="deals-status-bar" class="sync-status-line">Chollómetro en vivo + Idealo y Kelkoo</div>
+            <div class="filter-row" id="deals-sort-pills" style="margin:0;">
+              <button type="button" class="filter-pill is-active" data-dealsort="recent">Recientes</button>
+              <button type="button" class="filter-pill" data-dealsort="price">Más baratos</button>
+            </div>
           </div>
-          <p id="deal-market-summary" class="market-summary-text"></p>
+
+          <div id="deal-market-card" class="soft-card is-accent hidden">
+            <div class="row-between">
+              <span class="micro-label">✨ Análisis de mercado</span>
+              <span id="deal-market-best" class="badge badge-success hidden"></span>
+            </div>
+            <p id="deal-market-summary" class="market-summary-text"></p>
+          </div>
+
+          <div id="prices-list" class="list-stack"></div>
         </div>
 
-        <div id="prices-list" class="list-stack"></div>
+        <div id="subpanel-deals-trending" class="subpanel hidden">
+          <div id="trending-status-bar" class="sync-status-line">Chollos reales publicados hoy en Chollómetro</div>
+          <div class="filter-row" id="trending-cat-pills">
+            <button type="button" class="filter-pill is-active" data-trendcat="all">Todos</button>
+            <button type="button" class="filter-pill" data-trendcat="tech">Tech</button>
+            <button type="button" class="filter-pill" data-trendcat="hogar">Hogar</button>
+            <button type="button" class="filter-pill" data-trendcat="deporte">Deporte</button>
+            <button type="button" class="filter-pill" data-trendcat="gaming">Gaming</button>
+          </div>
+          <div id="trending-deals-list" class="list-stack"></div>
+        </div>
       </section>
 
       <!-- PESTAÑA 5: RADAR CRYPTO X (TWITTER) -->

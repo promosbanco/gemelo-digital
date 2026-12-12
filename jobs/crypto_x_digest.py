@@ -806,7 +806,8 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: boo
                 ),
                 response_schema=DIGEST_SCHEMA,
                 temperature=0.2,
-                max_output_tokens=3072,
+                max_output_tokens=4096,
+                prefer_pro=True,
             )
             digest_payload = {
                 "digest_date": today_str,
@@ -829,12 +830,11 @@ def run_crypto_x_digest(force: bool = False, dry_run: bool = False, no_push: boo
     if not no_push:
         sent_tag = {"alcista": "🟢 Alcista", "bajista": "🔴 Bajista", "mixto": "🟡 Mixto", "neutral": "⚪ Neutral"}.get(
             digest_payload["market_sentiment"],
-            "₿ Crypto X",
+            "₿ Crypto",
         )
-        first_bullet = (digest_payload.get("bullets") or [""])[0]
         send_push_notification(
-            title=f"{sent_tag} · {digest_payload['headline'][:55]}",
-            body=str(first_bullet)[:200] or f"Analizadas {digest_payload['posts_analyzed']} señales de X.",
+            title=f"{sent_tag} · Crypto",
+            body=str(digest_payload["headline"])[:95],
             url="./?tab=crypto",
             tag=f"crypto-x-{today_utc}-{slot}",
             data={"digest_date": today_str, "sentiment": digest_payload["market_sentiment"]},
